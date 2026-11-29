@@ -144,6 +144,13 @@ enabled on purpose, LibreHardwareMonitorLib and DiskInfoToolkit are not AOT-anno
 ScottPlot's AOT compatibility is unverified.
 The blocker and gap list for a future AOT attempt is in `docs/native-aot.md`.
 
+## Python 環境規範
+- 本機系統全域 Python 已移除，所有 Python 環境統一由 `uv` 管理（預設 Python 3.12，由 `.python-version` 固定）。
+- 執行腳本一律使用 `uv run python <script.py>`；需要臨時依賴時用 `uv run --with <pkg> python <script.py>`。
+- 專案依賴使用 `uv add <package>` 或 `uv sync` 管理。
+- 禁止直接呼叫全域 `python`、`python3` 或 `pip`。
+- 目前唯一的 Python 檔是範例 `scripts/send_alert.py`（`uv run --with pywin32 python scripts/send_alert.py ...`），因此沒有 `pyproject.toml` 或 `.venv`；build 不依賴 Python。
+
 ## Tech Stack
 - .NET 10 / C#, win-x64
 - Avalonia UI 12 (MVVM) + CommunityToolkit.Mvvm
