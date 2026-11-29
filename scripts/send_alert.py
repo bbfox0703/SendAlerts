@@ -1,28 +1,24 @@
-#!/usr/bin/env python3
 """
 TC2-3: Python script to send alert messages to SendAlerts Alert Center via Named Pipe.
 
 Usage:
-    python send_alert.py --group Critical --message "GPU Temperature: 95°C"
-    python send_alert.py -g Warning -m "CPU usage high"
-    python send_alert.py --group Info
+    uv run --with pywin32 python scripts/send_alert.py --group Critical --message "GPU Temperature: 95°C"
+    uv run --with pywin32 python scripts/send_alert.py -g Warning -m "CPU usage high"
+    uv run --with pywin32 python scripts/send_alert.py --group Info
 
 Examples:
     # Basic alert
-    python send_alert.py --group Critical
+    uv run --with pywin32 python scripts/send_alert.py --group Critical
 
     # Alert with custom message
-    python send_alert.py --group Warning --message "Memory usage: 90%"
+    uv run --with pywin32 python scripts/send_alert.py --group Warning --message "Memory usage: 90%"
 
     # Test connection
-    python send_alert.py --group Default --message "Test alert from Python"
+    uv run --with pywin32 python scripts/send_alert.py --group Default --message "Test alert from Python"
 
 Requirements:
-    - Python 3.6+
-    - pywin32 (Windows only, for Named Pipe support)
-
-Install:
-    pip install pywin32
+    - uv (https://docs.astral.sh/uv/); it provides Python, pinned to 3.12 by .python-version
+    - pywin32 (Windows only, for Named Pipe support); --with supplies it, nothing to install
 """
 
 import argparse
@@ -42,7 +38,7 @@ def send_alert_windows(group_name: str, message: str = None, timeout_ms: int = D
         import win32pipe
         import pywintypes
     except ImportError:
-        print("[send_alert] ERROR: pywin32 not installed. Run: pip install pywin32")
+        print("[send_alert] ERROR: pywin32 not installed. Run: uv run --with pywin32 python scripts/send_alert.py ...")
         return False
 
     # Build JSON message
