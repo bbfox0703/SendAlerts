@@ -8,3 +8,17 @@ updates:
     labels:
       - "dependencies"
       - "security"
+    # Versions these packages must stay on are explained in Directory.Packages.props
+    ignore:
+      - dependency-name: "BlackSharp.Core"
+      - dependency-name: "DiskInfoToolkit"
+      - dependency-name: "SkiaSharp*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "HarfBuzzSharp*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.Win32.SystemEvents"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "runtime.native.System.IO.Ports"
+        update-types: ["version-update:semver-major"]
