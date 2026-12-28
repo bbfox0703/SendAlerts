@@ -8,7 +8,7 @@ using Serilog;
 namespace SendAlerts.Services;
 
 /// <summary>
-/// 從 gpu_tdp.json 查詢 GPU TDP，用於設定 Power 圖表 Y 軸上限。
+/// 從 gpu_tdp.json 查詢 GPU TDP，用於驅動程式未提供功耗限制時的顯示與診斷報告。
 /// 匹配規則：GPU 名稱必須包含 entry 中所有 Keywords 才算 match。
 /// 排序規則：Keywords 數量多的優先（更精確的 match 優先）。
 /// </summary>
@@ -90,28 +90,6 @@ public static class GpuTdpLookup
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// 計算 Power 圖表 Y 軸上限：TDP * 1.2，取整到 50 的倍數。
-    /// </summary>
-    public static double GetChartYMax(string gpuName, float currentPowerLimit)
-    {
-        var tdp = FindTdp(gpuName);
-        if (tdp.HasValue)
-        {
-            var raw = tdp.Value * 1.2;
-            return Math.Ceiling(raw / 50) * 50; // 進位到 50 的倍數
-        }
-
-        // Fallback: use provider's power limit * 1.5
-        if (currentPowerLimit > 0)
-        {
-            var raw = currentPowerLimit * 1.5;
-            return Math.Ceiling(raw / 50) * 50;
-        }
-
-        return 600; // ultimate fallback
     }
 
     private class TdpEntry

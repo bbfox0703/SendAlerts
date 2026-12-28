@@ -14,7 +14,6 @@
   </Design.DataContext>
 
   <UserControl.Resources>
-	  <conv:AlertColorConverter x:Key="AlertColorConverter" />
 	  <conv:StatusColorConverter x:Key="StatusColorConverter" />
   </UserControl.Resources>
 
@@ -26,6 +25,15 @@
       <Button Content="{Binding Loc_AlertGroups}" Click="OnAlertGroupsClick" />
       <Button Content="{Binding Loc_Log}" Click="OnLogClick" />
       <Button Content="Diag" Click="OnDiagnosticsClick" />
+      <!-- A hidden slot has no gear button, so offer it here -->
+      <Button Content="{Binding Loc_AddChart0}" Command="{Binding OpenSlotConfigCommand}" CommandParameter="0"
+              IsVisible="{Binding !Slot0IsVisible}" />
+      <Button Content="{Binding Loc_AddChart1}" Command="{Binding OpenSlotConfigCommand}" CommandParameter="1"
+              IsVisible="{Binding !Slot1IsVisible}" />
+      <Button Content="{Binding Loc_AddChart2}" Command="{Binding OpenSlotConfigCommand}" CommandParameter="2"
+              IsVisible="{Binding !Slot2IsVisible}" />
+      <Button Content="{Binding Loc_AddChart3}" Command="{Binding OpenSlotConfigCommand}" CommandParameter="3"
+              IsVisible="{Binding !Slot3IsVisible}" />
       <TextBlock Text="{Binding GpuName}" VerticalAlignment="Center" Foreground="{x:Static conv:AppColorResources.GpuNameFg}" FontWeight="Bold" Margin="10,0,0,0"/>
       <TextBlock Text="{Binding PowerLimitDisplay}" VerticalAlignment="Center" Foreground="{x:Static conv:AppColorResources.PowerLimitFg}" Margin="10,0,0,0"/>
       <!-- Display mode hint -->

@@ -15,6 +15,7 @@ namespace SendAlerts.ViewModels;
 public partial class EditGroupViewModel : ViewModelBase
 {
     private readonly AlertGroup? _existingGroup;
+    private readonly List<string> _otherGroupNames;
     private readonly AppSettings? _settings;
     private readonly LocalizationService _loc = LocalizationService.Instance;
 
@@ -79,9 +80,12 @@ public partial class EditGroupViewModel : ViewModelBase
     /// <summary>
     /// 建構子 - 編輯模式
     /// </summary>
-    public EditGroupViewModel(AlertGroup? existingGroup)
+    /// <param name="existingGroup">Group to edit, or null to add one</param>
+    /// <param name="otherGroupNames">Names already taken by other groups, including unsaved ones</param>
+    public EditGroupViewModel(AlertGroup? existingGroup, IEnumerable<string>? otherGroupNames = null)
     {
         _existingGroup = existingGroup;
+        _otherGroupNames = otherGroupNames?.ToList() ?? [];
         _settings = ServiceLocator.SettingsService?.Load();
 
         // 載入可用的 Actions
@@ -108,7 +112,7 @@ public partial class EditGroupViewModel : ViewModelBase
 
         foreach (var config in _settings.AlertActions)
         {
-            var isSelected = _existingGroup?.ActionInstanceIds.Contains(config.InstanceId) ?? false;
+            var isSelected = _existingGroup?.ContainsAction(config.InstanceId) ?? false;
             AvailableActions.Add(new SelectableActionItem(config, isSelected));
         }
     }
@@ -163,14 +167,11 @@ public partial class EditGroupViewModel : ViewModelBase
         }
 
         // 檢查名稱是否與其他群組重複（新增或更名時）
-        if (_settings != null && !IsEditMode)
+        if (_otherGroupNames.Contains(Name.Trim(), StringComparer.OrdinalIgnoreCase))
         {
-            if (_settings.AlertGroups.Any(g => g.Name.Equals(Name, StringComparison.OrdinalIgnoreCase)))
-            {
-                ErrorMessage = "群組名稱已存在";
-                HasError = true;
-                return false;
-            }
+            ErrorMessage = "群組名稱已存在";
+            HasError = true;
+            return false;
         }
 
         return true;

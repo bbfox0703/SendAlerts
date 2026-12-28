@@ -71,6 +71,7 @@ public partial class EditActionViewModel : ViewModelBase
     // === Discord 專用 ===
     [ObservableProperty] private string _discordWebhookUrl = string.Empty;
     [ObservableProperty] private string _discordUsername = string.Empty;
+    [ObservableProperty] private bool _discordAllowMentions;
 
     // === Email 專用 ===
     [ObservableProperty] private string _smtpHost = string.Empty;
@@ -148,29 +149,39 @@ public partial class EditActionViewModel : ViewModelBase
                 Command = config.Command ?? string.Empty;
                 break;
             case AlertActionType.Telegram:
-                TelegramBotToken = config.TelegramBotToken ?? string.Empty;
+                TelegramBotToken = BlankIfEncrypted(config.TelegramBotToken);
                 TelegramChatId = config.TelegramChatId ?? string.Empty;
                 break;
             case AlertActionType.Discord:
-                DiscordWebhookUrl = config.DiscordWebhookUrl ?? string.Empty;
+                DiscordWebhookUrl = BlankIfEncrypted(config.DiscordWebhookUrl);
                 DiscordUsername = config.DiscordUsername ?? string.Empty;
+                DiscordAllowMentions = config.DiscordAllowMentions;
                 break;
             case AlertActionType.Email:
                 SmtpHost = config.SmtpHost ?? string.Empty;
                 SmtpPort = config.SmtpPort ?? 587;
                 SmtpUseSsl = config.SmtpUseSsl ?? true;
                 SmtpUsername = config.SmtpUsername ?? string.Empty;
-                SmtpPassword = config.SmtpPassword ?? string.Empty;
+                SmtpPassword = BlankIfEncrypted(config.SmtpPassword);
                 EmailFromAddress = config.EmailFromAddress ?? string.Empty;
                 EmailToAddresses = config.EmailToAddresses ?? string.Empty;
                 break;
             case AlertActionType.HttpWebhook:
-                WebhookUrl = config.WebhookUrl ?? string.Empty;
+                WebhookUrl = BlankIfEncrypted(config.WebhookUrl);
                 WebhookHttpMethod = config.WebhookHttpMethod ?? "POST";
                 WebhookBodyTemplate = config.WebhookBodyTemplate ?? string.Empty;
                 break;
         }
     }
+
+    private static string BlankIfEncrypted(string? value)
+        => CredentialProtector.IsEncrypted(value) ? string.Empty : value ?? string.Empty;
+
+    /// <summary>
+    /// Keeps a stored credential that could not be decrypted unless the user typed a new one
+    /// </summary>
+    private static string CredentialOrStored(string input, string? stored)
+        => string.IsNullOrWhiteSpace(input) && CredentialProtector.IsEncrypted(stored) ? stored! : input;
 
     partial void OnSelectedActionTypeChanged(ActionTypeItem? value)
     {
@@ -214,62 +225,13 @@ public partial class EditActionViewModel : ViewModelBase
             return false;
         }
 
-        // 根據類型驗證必填欄位
-        switch (SelectedActionType.Type)
+        // Same rules as AlertActionFactory, so an accepted action can always be created
+        var result = BuildConfig(SelectedActionType.Type).Validate();
+        if (!result.IsValid)
         {
-            case AlertActionType.CommandLine:
-                if (string.IsNullOrWhiteSpace(Command))
-                {
-                    ErrorMessage = "命令不可為空";
-                    HasError = true;
-                    return false;
-                }
-                break;
-
-            case AlertActionType.Telegram:
-                if (string.IsNullOrWhiteSpace(TelegramBotToken))
-                {
-                    ErrorMessage = "Bot Token 不可為空";
-                    HasError = true;
-                    return false;
-                }
-                if (string.IsNullOrWhiteSpace(TelegramChatId))
-                {
-                    ErrorMessage = "Chat ID 不可為空";
-                    HasError = true;
-                    return false;
-                }
-                break;
-
-            case AlertActionType.Discord:
-                if (string.IsNullOrWhiteSpace(DiscordWebhookUrl))
-                {
-                    ErrorMessage = "Webhook URL 不可為空";
-                    HasError = true;
-                    return false;
-                }
-                if (!Uri.TryCreate(DiscordWebhookUrl, UriKind.Absolute, out _))
-                {
-                    ErrorMessage = "Webhook URL 格式無效";
-                    HasError = true;
-                    return false;
-                }
-                break;
-
-            case AlertActionType.HttpWebhook:
-                if (string.IsNullOrWhiteSpace(WebhookUrl))
-                {
-                    ErrorMessage = "Webhook URL 不可為空";
-                    HasError = true;
-                    return false;
-                }
-                if (!Uri.TryCreate(WebhookUrl, UriKind.Absolute, out _))
-                {
-                    ErrorMessage = "Webhook URL 格式無效";
-                    HasError = true;
-                    return false;
-                }
-                break;
+            ErrorMessage = result.ErrorMessage ?? string.Empty;
+            HasError = true;
+            return false;
         }
 
         return true;
@@ -282,39 +244,45 @@ public partial class EditActionViewModel : ViewModelBase
     {
         if (!Validate() || SelectedActionType == null) return null;
 
+        return BuildConfig(SelectedActionType.Type);
+    }
+
+    private AlertActionConfig BuildConfig(AlertActionType type)
+    {
         var config = new AlertActionConfig
         {
             InstanceId = InstanceId.Trim(),
-            ActionType = SelectedActionType.Type,
+            ActionType = type,
             IsEnabled = IsEnabled,
             CooldownSeconds = CooldownSeconds,
             DebugMode = DebugMode
         };
 
-        switch (SelectedActionType.Type)
+        switch (type)
         {
             case AlertActionType.CommandLine:
                 config.Command = Command;
                 break;
             case AlertActionType.Telegram:
-                config.TelegramBotToken = TelegramBotToken;
-                config.TelegramChatId = TelegramChatId;
+                config.TelegramBotToken = CredentialOrStored(TelegramBotToken.Trim(), _existingConfig?.TelegramBotToken);
+                config.TelegramChatId = TelegramChatId.Trim();
                 break;
             case AlertActionType.Discord:
-                config.DiscordWebhookUrl = DiscordWebhookUrl;
+                config.DiscordWebhookUrl = CredentialOrStored(DiscordWebhookUrl.Trim(), _existingConfig?.DiscordWebhookUrl);
                 config.DiscordUsername = string.IsNullOrWhiteSpace(DiscordUsername) ? null : DiscordUsername;
+                config.DiscordAllowMentions = DiscordAllowMentions;
                 break;
             case AlertActionType.Email:
                 config.SmtpHost = SmtpHost;
                 config.SmtpPort = SmtpPort;
                 config.SmtpUseSsl = SmtpUseSsl;
                 config.SmtpUsername = SmtpUsername;
-                config.SmtpPassword = SmtpPassword;
+                config.SmtpPassword = CredentialOrStored(SmtpPassword, _existingConfig?.SmtpPassword);
                 config.EmailFromAddress = EmailFromAddress;
                 config.EmailToAddresses = EmailToAddresses;
                 break;
             case AlertActionType.HttpWebhook:
-                config.WebhookUrl = WebhookUrl;
+                config.WebhookUrl = CredentialOrStored(WebhookUrl.Trim(), _existingConfig?.WebhookUrl);
                 config.WebhookHttpMethod = WebhookHttpMethod;
                 config.WebhookBodyTemplate = WebhookBodyTemplate;
                 break;

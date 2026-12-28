@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SendAlerts.Core.Interfaces;
+using SendAlerts.Services;
 
 namespace SendAlerts.Models;
 
@@ -43,7 +44,7 @@ public class AlertActionConfig
 
     /// <summary>
     /// 要執行的命令（支援變數替換）
-    /// 變數: {power}, {temperature}, {gpu_name}, {alert_type}, {timestamp}
+    /// 變數: {message}, {timestamp}
     /// </summary>
     public string? Command { get; set; }
 
@@ -74,6 +75,11 @@ public class AlertActionConfig
     /// Discord Webhook 顯示的使用者名稱 (可選)
     /// </summary>
     public string? DiscordUsername { get; set; }
+
+    /// <summary>
+    /// 是否允許訊息中的 @everyone / @here / 角色 / 使用者提及發出通知 (預設關閉)
+    /// </summary>
+    public bool DiscordAllowMentions { get; set; }
 
     #endregion
 
@@ -207,6 +213,8 @@ public class AlertActionConfig
     {
         if (string.IsNullOrWhiteSpace(TelegramBotToken))
             return AlertActionValidationResult.Invalid("Telegram Bot Token 不可為空");
+        if (CredentialProtector.IsEncrypted(TelegramBotToken))
+            return AlertActionValidationResult.Invalid("Telegram Bot Token 無法解密，請重新輸入");
         if (string.IsNullOrWhiteSpace(TelegramChatId))
             return AlertActionValidationResult.Invalid("Telegram Chat ID 不可為空");
         return AlertActionValidationResult.Valid();
@@ -216,16 +224,15 @@ public class AlertActionConfig
     {
         if (string.IsNullOrWhiteSpace(DiscordWebhookUrl))
             return AlertActionValidationResult.Invalid("Discord Webhook URL 不可為空");
+        if (CredentialProtector.IsEncrypted(DiscordWebhookUrl))
+            return AlertActionValidationResult.Invalid("Discord Webhook URL 無法解密，請重新輸入");
         if (!Uri.TryCreate(DiscordWebhookUrl, UriKind.Absolute, out var uri) ||
             (uri.Scheme != "http" && uri.Scheme != "https"))
             return AlertActionValidationResult.Invalid("Discord Webhook URL 格式無效");
 
         // SSRF protection: validate host is actually Discord
-        var host = uri.Host.ToLowerInvariant();
-        var isDiscordHost = host == "discord.com" || host == "discordapp.com" ||
-                            host.EndsWith(".discord.com") || host.EndsWith(".discordapp.com");
-        if (!isDiscordHost || !uri.AbsolutePath.StartsWith("/api/webhooks/"))
-            return AlertActionValidationResult.Invalid("這不是有效的 Discord Webhook URL");
+        if (!DiscordWebhookAlertAction.IsValidDiscordWebhookUri(uri))
+            return AlertActionValidationResult.Invalid("這不是有效的 Discord Webhook URL (必須使用 https)");
 
         return AlertActionValidationResult.Valid();
     }
@@ -236,6 +243,8 @@ public class AlertActionConfig
             return AlertActionValidationResult.Invalid("SMTP 伺服器位址不可為空");
         if (!SmtpPort.HasValue || SmtpPort <= 0)
             return AlertActionValidationResult.Invalid("SMTP 埠號無效");
+        if (CredentialProtector.IsEncrypted(SmtpPassword))
+            return AlertActionValidationResult.Invalid("SMTP 密碼無法解密，請重新輸入");
         if (string.IsNullOrWhiteSpace(EmailFromAddress))
             return AlertActionValidationResult.Invalid("寄件者地址不可為空");
         if (string.IsNullOrWhiteSpace(EmailToAddresses))
@@ -260,6 +269,11 @@ public class AlertActionConfig
     }
 
     #endregion
+
+    /// <summary>
+    /// 建立淺層副本
+    /// </summary>
+    internal AlertActionConfig ShallowCopy() => (AlertActionConfig)MemberwiseClone();
 
     #region 工廠方法
 

@@ -1,9 +1,11 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
+using SendAlerts.Services;
 using Serilog;
 
 namespace SendAlerts.Watchdog;
@@ -17,7 +19,8 @@ sealed class Program
     private static IProcessDetector _detector = new MutexProcessDetector();
     private static Timer? _checkTimer;
     private static TrayIcon? _trayIcon;
-    private static CancellationTokenSource? _shutdownCts;
+    private static readonly RestartBackoff _restartBackoff = new();
+    private static readonly Stopwatch _uptime = Stopwatch.StartNew();
 
     [STAThread]
     public static void Main(string[] args)
@@ -44,8 +47,6 @@ sealed class Program
 
             // Start check timer (10 seconds)
             _checkTimer = new Timer(CheckDesktop, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10));
-
-            _shutdownCts = new CancellationTokenSource();
 
             // Handle OS shutdown / session end: stop timer to avoid restarting Desktop during shutdown
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
@@ -75,7 +76,6 @@ sealed class Program
         {
             _checkTimer?.Dispose();
             _pipeServer?.Dispose();
-            _shutdownCts?.Dispose();
             if (_trayIcon != null)
             {
                 _trayIcon.IsVisible = false;
@@ -130,7 +130,6 @@ sealed class Program
 
     private static void ShutdownApp()
     {
-        _shutdownCts?.Cancel();
         if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime lifetime)
         {
             lifetime.Shutdown();
@@ -141,9 +140,10 @@ sealed class Program
     {
         try
         {
-            if (!_detector.IsTargetRunning())
+            if (_restartBackoff.ShouldLaunch(_detector.IsTargetRunning(), _uptime.Elapsed))
             {
-                Log.Information("[Watchdog] Desktop 未偵測到，正在重啟...");
+                Log.Information("[Watchdog] Desktop not detected, restarting (consecutive launch {Count})",
+                    _restartBackoff.ConsecutiveLaunches);
                 _detector.LaunchTarget();
             }
         }

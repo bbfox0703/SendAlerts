@@ -47,12 +47,16 @@ public static class DiagnosticsReport
 
             sb.AppendLine($"Hardware Name: {gpuName}");
             sb.AppendLine($"Hardware Mode: {provider.Mode}");
-            sb.AppendLine($"Power Limit (raw): {provider.PowerLimit:F1} {provider.SecondaryMetricUnit}");
 
             if (provider.Mode == HardwareMode.Gpu)
             {
+                sb.AppendLine($"Power Limit (raw): {provider.PowerLimit:F1} W");
                 var tdp = GpuTdpLookup.FindTdp(gpuName);
                 sb.AppendLine($"TDP Lookup: {(tdp.HasValue ? $"{tdp}W (matched)" : "no match")}");
+            }
+            else
+            {
+                sb.AppendLine($"Total Memory: {provider.PowerLimit:F0} GB");
             }
         }
         else
@@ -102,9 +106,9 @@ public static class DiagnosticsReport
             try
             {
                 var reading = provider.GetCurrentReading();
-                sb.AppendLine($"{provider.PrimaryMetricLabel}: {reading.GpuUtilization:F1}%");
-                sb.AppendLine($"{provider.TemperatureLabel}: {reading.Temperature:F1}{provider.TemperatureUnit}");
-                sb.AppendLine($"{provider.SecondaryMetricLabel}: {reading.PowerUsage:F1}{provider.SecondaryMetricUnit}");
+                sb.AppendLine($"{provider.PrimaryMetricLabel}: {FormatReading(reading.GpuUtilization, "%")}");
+                sb.AppendLine($"{provider.TemperatureLabel}: {FormatReading(reading.Temperature, provider.TemperatureUnit)}");
+                sb.AppendLine($"{provider.SecondaryMetricLabel}: {FormatReading(reading.PowerUsage, provider.SecondaryMetricUnit)}");
             }
             catch (Exception ex)
             {
@@ -114,4 +118,7 @@ public static class DiagnosticsReport
 
         return sb.ToString();
     }
+
+    private static string FormatReading(float value, string unit) =>
+        float.IsNaN(value) ? "N/A" : $"{value:F1}{unit}";
 }

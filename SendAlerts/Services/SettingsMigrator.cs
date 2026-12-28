@@ -20,7 +20,7 @@ public static class SettingsMigrator
     /// 執行設定遷移
     /// </summary>
     /// <param name="settings">要遷移的設定</param>
-    /// <returns>是否有進行遷移</returns>
+    /// <returns>設定是否有變更 (包含僅版本號變更)</returns>
     public static bool Migrate(AppSettings settings)
     {
         if (settings == null) return false;
@@ -32,10 +32,7 @@ public static class SettingsMigrator
         if (settings.SettingsVersion < 2)
         {
             migrated = MigrateV1ToV2(settings);
-            if (migrated)
-            {
-                settings.SettingsVersion = 2;
-            }
+            settings.SettingsVersion = 2;
         }
 
         // 版本 2 → 3: HWiNFO Chart → 多來源 Chart
@@ -46,11 +43,15 @@ public static class SettingsMigrator
         }
 
         // 版本 3 → 4: 3+1 chart → 4 flexible chart slots
-        if (settings.SettingsVersion < 4)
+        // Default slots depend on the hardware mode, which the CLI does not know. It leaves this step to the desktop app.
+        if (settings.SettingsVersion < 4 &&
+            (settings.ChartSlots.Count > 0 || ServiceLocator.GpuProvider != null))
         {
             migrated |= MigrateV3ToV4(settings);
             settings.SettingsVersion = 4;
         }
+
+        migrated |= settings.SettingsVersion != originalVersion;
 
         if (migrated)
         {
@@ -265,6 +266,14 @@ public static class SettingsMigrator
     }
 
     /// <summary>
+    /// The legacy fields stay in the file after migration, so they only count before version 2
+    /// </summary>
+    private static bool HasUnmigratedAlertSettings(AppSettings settings)
+    {
+        return settings.SettingsVersion < 2 && HasLegacyAlertSettings(settings);
+    }
+
+    /// <summary>
     /// 檢查設定是否需要遷移
     /// </summary>
     public static bool NeedsMigration(AppSettings settings)
@@ -279,7 +288,7 @@ public static class SettingsMigrator
     {
         return settings != null &&
                settings.AlertGroups.Count == 0 &&
-               !HasLegacyAlertSettings(settings);
+               !HasUnmigratedAlertSettings(settings);
     }
 
     /// <summary>
@@ -292,7 +301,7 @@ public static class SettingsMigrator
         if (settings == null) return false;
 
         // 如果已有群組或有舊版設定，不初始化
-        if (settings.AlertGroups.Count > 0 || HasLegacyAlertSettings(settings))
+        if (settings.AlertGroups.Count > 0 || HasUnmigratedAlertSettings(settings))
         {
             return false;
         }

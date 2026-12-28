@@ -92,11 +92,15 @@ sealed class Program
                 return;
             }
 
-            // TA1-3: 啟動 Named Pipe Server
-            InitializeNamedPipeServer();
+            // The first thread that touches UIThread becomes the UI thread, so claim it here
+            // before pipe or HTTP handlers on pool threads can.
+            _ = Dispatcher.UIThread;
 
             // T1-1: Initialize services based on platform
             InitializeServices();
+
+            // TA1-3: 啟動 Named Pipe Server (AlertService 就緒後才開始接收，避免啟動期間的警報遺失)
+            InitializeNamedPipeServer();
 
             // 初始化語系服務
             InitializeLocalization();
@@ -289,6 +293,12 @@ sealed class Program
         // TA1-2: 第二實例要求還原視窗
         if (e.RawMessage?.Trim() == "__restore")
         {
+            if (Application.Current is null)
+            {
+                Log.Information("[NamedPipe] Ignoring __restore: the UI is still starting");
+                return;
+            }
+
             Log.Information("[NamedPipe] 收到 __restore 指令，還原主視窗");
             Dispatcher.UIThread.Post(() =>
             {
@@ -393,6 +403,7 @@ sealed class Program
         // Platform-specific managers
         ServiceLocator.StartupManager = new StartupManager();
         ServiceLocator.HttpUrlAclManager = new WindowsHttpUrlAclManager();
+        ServiceLocator.ShellCommandProvider = new WindowsShellCommandProvider();
 
         // GPU Provider (platform-specific) - 建立所有可用 provider
         var providers = CreateAllProviders();
@@ -435,6 +446,12 @@ sealed class Program
         if (string.IsNullOrWhiteSpace(settings.HttpApiKey))
         {
             Log.Warning("[HttpApiServer] HTTP API 已啟用但未設定 API Key，跳過初始化");
+            return;
+        }
+
+        if (CredentialProtector.IsEncrypted(settings.HttpApiKey))
+        {
+            Log.Warning("[HttpApiServer] The stored API key cannot be decrypted; HTTP API not started. Set a new key in Settings");
             return;
         }
 
@@ -555,7 +572,7 @@ sealed class Program
         var alertService = new AlertService();
         var settings = ServiceLocator.SettingsService?.Load();
 
-        if (settings != null && settings.UseAlertCenterMode &&
+        if (settings != null &&
             (settings.AlertActions.Count > 0 || settings.AlertGroups.Count > 0))
         {
             // TA4-1: 使用新版 Alert Center 設定
@@ -703,9 +720,8 @@ sealed class Program
         const string watchdogMutexName = "Local\\SendAlerts-watchdog-instance";
         try
         {
-            if (Mutex.TryOpenExisting(watchdogMutexName, out var existing))
+            if (IsWatchdogRunning(watchdogMutexName))
             {
-                existing.Dispose();
                 Log.Information("[Watchdog] Watchdog 已在運行中");
                 return;
             }
@@ -732,6 +748,22 @@ sealed class Program
         }
     }
 
+    private static bool IsWatchdogRunning(string mutexName)
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(mutexName, out var existing))
+                return false;
+            existing.Dispose();
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // The mutex exists but belongs to an elevated watchdog
+            return true;
+        }
+    }
+
     /// <summary>
     /// Watchdog: 若設定需要，通知 Watchdog 關閉
     /// </summary>
@@ -743,9 +775,8 @@ sealed class Program
         const string watchdogMutexName = "Local\\SendAlerts-watchdog-instance";
         try
         {
-            if (!Mutex.TryOpenExisting(watchdogMutexName, out var existing))
+            if (!IsWatchdogRunning(watchdogMutexName))
                 return;
-            existing.Dispose();
 
             using var client = new NamedPipeClientStream(".", "sendalerts-watchdog-pipe", PipeDirection.Out);
             client.Connect(500);

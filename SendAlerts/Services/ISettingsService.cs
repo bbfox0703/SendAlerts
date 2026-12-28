@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 using SendAlerts.Models;
 
 namespace SendAlerts.Services;
@@ -10,7 +11,7 @@ namespace SendAlerts.Services;
 public interface ISettingsService
 {
     /// <summary>
-    /// 載入設定，若檔案不存在則回傳預設值
+    /// 載入設定，若檔案不存在則回傳預設值；若檔案無法讀取則見 <see cref="AppSettings.IsLoadFallback"/>
     /// </summary>
     AppSettings Load();
 
@@ -30,6 +31,13 @@ public interface ISettingsService
 /// </summary>
 public class AppSettings
 {
+    /// <summary>
+    /// true = 現有設定檔無法讀取，此物件為預設值 (或備份檔內容)，不代表使用者目前的設定。
+    /// 非使用者主動觸發的儲存必須略過，以免覆蓋原設定檔。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsLoadFallback { get; set; }
+
     // --- Legal & Safety ---
     /// <summary>
     /// 使用者是否已確認免責聲明 (T0-2)
@@ -53,17 +61,6 @@ public class AppSettings
     /// </summary>
     public string? Language { get; set; } = null;
 
-    // --- Data Export ---
-    /// <summary>
-    /// 是否啟用 CSV 匯出
-    /// </summary>
-    public bool CsvExportEnabled { get; set; } = false;
-
-    /// <summary>
-    /// CSV 保留筆數
-    /// </summary>
-    public int CsvMaxRows { get; set; } = 10000;
-
     // --- Alert Actions (T4-1~T4-5) ---
     /// <summary>
     /// T4-5: Debug 模式 - 所有警報動作僅記錄不執行
@@ -77,9 +74,9 @@ public class AppSettings
 
     /// <summary>
     /// T4-1: 警報觸發時執行的命令
-    /// 支援變數: {voltage}, {temperature}, {gpu_name}, {alert_type}, {timestamp}
+    /// 支援變數: {message}, {timestamp}
     /// Windows 範例: powershell -c "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak('Alert')"
-    /// Linux 範例: notify-send "GPU Alert" "{alert_type}: Voltage={voltage}V"
+    /// Linux 範例: notify-send "GPU Alert" "{message}"
     /// </summary>
     public string CommandLineAlertCommand { get; set; } = string.Empty;
 

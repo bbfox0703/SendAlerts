@@ -87,7 +87,7 @@
                                      AcceptsReturn="True"
                                      TextWrapping="Wrap"
                                      Height="60"/>
-                            <TextBlock Text="Variables: {power}, {temperature}, {gpu_name}, {alert_type}, {timestamp}"
+                            <TextBlock Text="Variables: {message}, {timestamp}"
                                        FontSize="10"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                                        TextWrapping="Wrap"/>
@@ -127,6 +127,8 @@
                             <TextBlock Text="Username (optional):"/>
                             <TextBox Text="{Binding DiscordUsername}"
                                      PlaceholderText="SendAlerts"/>
+                            <CheckBox IsChecked="{Binding DiscordAllowMentions}"
+                                      Content="Allow @everyone / @here / role mentions to notify"/>
                             <TextBlock Text="Get webhook URL from Server Settings → Integrations → Webhooks"
                                        FontSize="10"
                                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
@@ -170,6 +172,7 @@
                     IsVisible="{Binding HasError}">
                 <TextBlock Text="{Binding ErrorMessage}"
                            Foreground="White"
+                           TextWrapping="Wrap"
                            FontSize="12"/>
             </Border>
 

@@ -38,6 +38,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     public string Loc_DisplayModeHint => _loc["Main_DisplayOnly"];
     public string Loc_RecentAlerts => _loc["Main_RecentAlerts"];
     public string Loc_Log => _loc["Main_Log"];
+    public string Loc_AddChart0 => _loc.GetString("Main_AddChart", 1);
+    public string Loc_AddChart1 => _loc.GetString("Main_AddChart", 2);
+    public string Loc_AddChart2 => _loc.GetString("Main_AddChart", 3);
+    public string Loc_AddChart3 => _loc.GetString("Main_AddChart", 4);
     #endregion
 
     // --- GPU name / power limit (from best available provider) ---
@@ -72,6 +76,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         public double[] Buffer = Array.Empty<double>();
         public int BufferIndex;
         public int BufferCount;
+        public int ValidCount; // non-NaN samples in Buffer, i.e. those included in Sum
         public double Sum;
         public double Peak;
         public double YMax = 100;
@@ -79,7 +84,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         public string Label = "";
         public string Unit = "";
         public bool IsActive;
-        public bool NetworkScaleMB; // for NetworkIO only
         public HwinfoSensorItem? AppliedSensor;
         public bool UnavailableLogged;
         public int RetryCounter;
@@ -90,6 +94,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             Array.Fill(Buffer, double.NaN);
             BufferIndex = 0;
             BufferCount = 0;
+            ValidCount = 0;
             Sum = 0;
             Peak = 0;
         }
@@ -99,10 +104,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             if (BufferCount >= maxPoints)
             {
                 var old = Buffer[BufferIndex];
-                if (!double.IsNaN(old)) Sum -= old;
+                if (!double.IsNaN(old))
+                {
+                    Sum -= old;
+                    ValidCount--;
+                }
             }
             Buffer[BufferIndex] = value;
-            if (!double.IsNaN(value)) Sum += value;
+            if (!double.IsNaN(value))
+            {
+                Sum += value;
+                ValidCount++;
+            }
             BufferIndex = (BufferIndex + 1) % maxPoints;
             if (BufferCount < maxPoints) BufferCount++;
         }
@@ -118,7 +131,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _slot0YMax = 100;
     [ObservableProperty] private bool _slot0IsVisible;
     [ObservableProperty] private string _slot0Color = ChartColors.SlotLineColors[0];
-    [ObservableProperty] private bool _slot0IsReadable = true;
     // Slot 1
     [ObservableProperty] private string _slot1Label = "";
     [ObservableProperty] private string _slot1ValueDisplay = "";
@@ -126,7 +138,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _slot1YMax = 100;
     [ObservableProperty] private bool _slot1IsVisible;
     [ObservableProperty] private string _slot1Color = ChartColors.SlotLineColors[1];
-    [ObservableProperty] private bool _slot1IsReadable = true;
     // Slot 2
     [ObservableProperty] private string _slot2Label = "";
     [ObservableProperty] private string _slot2ValueDisplay = "";
@@ -134,7 +145,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _slot2YMax = 100;
     [ObservableProperty] private bool _slot2IsVisible;
     [ObservableProperty] private string _slot2Color = ChartColors.SlotLineColors[2];
-    [ObservableProperty] private bool _slot2IsReadable = true;
     // Slot 3
     [ObservableProperty] private string _slot3Label = "";
     [ObservableProperty] private string _slot3ValueDisplay = "";
@@ -142,7 +152,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
     [ObservableProperty] private double _slot3YMax = 100;
     [ObservableProperty] private bool _slot3IsVisible;
     [ObservableProperty] private string _slot3Color = ChartColors.SlotLineColors[3];
-    [ObservableProperty] private bool _slot3IsReadable = true;
 
     /// <summary>Notify View to refresh all charts</summary>
     public event Action? ChartDataUpdated;
@@ -213,6 +222,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             Array.Fill(_slots[i].Buffer, double.NaN);
             _slots[i].BufferIndex = 0;
             _slots[i].BufferCount = 0;
+            _slots[i].ValidCount = 0;
             _slots[i].Sum = 0;
             _slots[i].Peak = 0;
         }
@@ -250,7 +260,18 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             if (settings != null)
             {
                 settings.ChartSlots = new List<ChartSlotConfig>(slotConfigs.Select(c => c.Clone()));
-                ServiceLocator.SettingsService?.Save(settings);
+                // Never overwrite a settings file that could not be read
+                if (!settings.IsLoadFallback)
+                {
+                    try
+                    {
+                        ServiceLocator.SettingsService?.Save(settings);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warning(ex, "[Chart] Failed to save default chart slots, using them in memory only");
+                    }
+                }
             }
         }
         else
@@ -274,7 +295,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var slot = _slots[index];
         slot.Config = config;
         slot.ClearBuffer();
-        slot.NetworkScaleMB = false;
+        slot.CurrentValue = slot.LastTickValue = double.NaN;
         slot.UnavailableLogged = false;
         slot.RetryCounter = 0;
         slot.AppliedSensor = null;
@@ -391,25 +412,24 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var unit = slot.Unit;
         var yMax = slot.YMax;
         var visible = slot.IsActive;
-        var readable = slot.Config.SourceType != ChartSlotSourceType.External || slot.AppliedSensor != null;
 
         switch (index)
         {
             case 0:
                 Slot0Label = label; Slot0ValueDisplay = value; Slot0Unit = unit;
-                Slot0YMax = yMax; Slot0IsVisible = visible; Slot0IsReadable = readable;
+                Slot0YMax = yMax; Slot0IsVisible = visible;
                 break;
             case 1:
                 Slot1Label = label; Slot1ValueDisplay = value; Slot1Unit = unit;
-                Slot1YMax = yMax; Slot1IsVisible = visible; Slot1IsReadable = readable;
+                Slot1YMax = yMax; Slot1IsVisible = visible;
                 break;
             case 2:
                 Slot2Label = label; Slot2ValueDisplay = value; Slot2Unit = unit;
-                Slot2YMax = yMax; Slot2IsVisible = visible; Slot2IsReadable = readable;
+                Slot2YMax = yMax; Slot2IsVisible = visible;
                 break;
             case 3:
                 Slot3Label = label; Slot3ValueDisplay = value; Slot3Unit = unit;
-                Slot3YMax = yMax; Slot3IsVisible = visible; Slot3IsReadable = readable;
+                Slot3YMax = yMax; Slot3IsVisible = visible;
                 break;
         }
     }
@@ -443,31 +463,6 @@ public partial class MainViewModel : ViewModelBase, IDisposable
             PowerLimitDisplay = $"(Mem: {powerLimit:F0}G)";
         }
     }
-
-    /// <summary>Get buffer snapshot for View (time-ordered)</summary>
-    public double[] GetBufferSnapshot(int slotIndex)
-    {
-        if (slotIndex < 0 || slotIndex >= 4) return Array.Empty<double>();
-        var slot = _slots[slotIndex];
-        var count = slot.BufferCount;
-        var result = new double[count];
-        if (count == 0) return result;
-
-        if (count < _maxPoints)
-        {
-            Array.Copy(slot.Buffer, 0, result, 0, count);
-        }
-        else
-        {
-            var tailLen = _maxPoints - slot.BufferIndex;
-            Array.Copy(slot.Buffer, slot.BufferIndex, result, 0, tailLen);
-            Array.Copy(slot.Buffer, 0, result, tailLen, slot.BufferIndex);
-        }
-        return result;
-    }
-
-    public int GetSlotBufferCount(int slotIndex) =>
-        slotIndex >= 0 && slotIndex < 4 ? _slots[slotIndex].BufferCount : 0;
 
     public void UpdateSamplingInterval(int seconds)
     {
@@ -583,7 +578,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         else
         {
-            slot.LastTickValue = double.NaN;
+            slot.CurrentValue = slot.LastTickValue = double.NaN;
             slot.WriteBuffer(double.NaN, _maxPoints);
         }
     }
@@ -602,31 +597,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
                 break;
 
             case BuiltInChartPreset.NetworkIO:
-                // KB/s → MB/s switch
-                if (!slot.NetworkScaleMB && slot.YMax >= 1024)
+                // 100-unit step
+                if (value > slot.YMax * 0.85)
                 {
-                    slot.NetworkScaleMB = true;
-                    slot.Unit = "MB/s";
-                    slot.YMax = Math.Max(1, Math.Ceiling(value / 1024.0 * 1.5));
-                }
-
-                if (slot.NetworkScaleMB)
-                {
-                    var currentMB = value / 1024.0;
-                    if (currentMB > slot.YMax * 0.85)
-                    {
-                        var newMax = Math.Ceiling(currentMB * 1.5);
-                        if (newMax > slot.YMax) slot.YMax = newMax;
-                    }
-                }
-                else
-                {
-                    // 100-unit step
-                    if (value > slot.YMax * 0.85)
-                    {
-                        var newMax = Math.Ceiling(value * 1.5 / 100) * 100;
-                        if (newMax > slot.YMax) slot.YMax = newMax;
-                    }
+                    var newMax = Math.Ceiling(value * 1.5 / 100) * 100;
+                    if (newMax > slot.YMax) slot.YMax = newMax;
                 }
                 break;
 
@@ -639,6 +614,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         if (slot.AppliedSensor is not { } sensor)
         {
             // No sensor applied yet — retry periodically
+            slot.CurrentValue = slot.LastTickValue = double.NaN;
             slot.RetryCounter++;
             if (slot.RetryCounter % 5 == 0)
                 TryAutoApplyExternalSensor(index);
@@ -646,7 +622,11 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
 
         var provider = GetExternalProvider(slot.Config.ExternalSource);
-        if (provider is null) return;
+        if (provider is null)
+        {
+            slot.CurrentValue = slot.LastTickValue = double.NaN;
+            return;
+        }
 
         var entry = provider.ReadEntry(sensor.SensorName, sensor.LabelOrig);
         if (entry is not null)
@@ -662,7 +642,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         }
         else
         {
-            slot.LastTickValue = double.NaN;
+            slot.CurrentValue = slot.LastTickValue = double.NaN;
             slot.WriteBuffer(double.NaN, _maxPoints);
             if (!slot.UnavailableLogged)
             {
@@ -686,10 +666,10 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         for (int i = 0; i < 4; i++)
         {
             var slot = _slots[i];
-            if (!slot.IsActive || slot.Config.SourceType == ChartSlotSourceType.Off || slot.BufferCount == 0)
+            if (!slot.IsActive || slot.Config.SourceType == ChartSlotSourceType.Off || slot.ValidCount == 0)
                 continue;
 
-            var avg = slot.Sum / slot.BufferCount;
+            var avg = slot.Sum / slot.ValidCount;
             // Use short label (first word or abbreviation)
             var shortLabel = GetShortLabel(slot.Label);
             parts.Add($"{shortLabel}: {avg:F1}{slot.Unit}");
@@ -707,7 +687,7 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         {
             "GPU Core Utilization" => "GPU",
             "GPU Temperature" => "Temp",
-            "GPU Power Usage" => "Power",
+            "Power Usage" => "Power",
             "CPU Utilization" => "CPU",
             "Memory Usage" => "Mem",
             "Network I/O" => "Net",
@@ -769,11 +749,27 @@ public partial class MainViewModel : ViewModelBase, IDisposable
         var service = ServiceLocator.SettingsService;
         if (service is null) return;
 
-        var settings = service.Load();
-        settings.ChartSlots.Clear();
-        for (int i = 0; i < 4; i++)
-            settings.ChartSlots.Add(_slots[i].Config.Clone());
-        service.Save(settings);
+        try
+        {
+            var settings = service.Load();
+            if (settings.IsLoadFallback)
+            {
+                // Never overwrite a settings file that could not be read
+                Log.Warning("[Chart] Settings file could not be read, chart slots not saved");
+                StatusText = _loc["Msg_SettingsUnreadable"];
+                return;
+            }
+
+            settings.ChartSlots.Clear();
+            for (int i = 0; i < 4; i++)
+                settings.ChartSlots.Add(_slots[i].Config.Clone());
+            service.Save(settings);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "[Chart] Failed to save chart slots");
+            StatusText = _loc.GetString("Msg_SaveFailed", ex.Message);
+        }
     }
 
     // ==========================================================================

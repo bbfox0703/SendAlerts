@@ -7,25 +7,6 @@ using SendAlerts.Models;
 namespace SendAlerts.Converters;
 
 /// <summary>
-/// 警報顏色轉換器 - 當值為 true 時顯示紅色（警報狀態）
-/// </summary>
-public class AlertColorConverter : IValueConverter
-{
-    private static readonly SolidColorBrush AlertBrush = new(Color.Parse(ChartColors.AlertRed));
-    private static readonly SolidColorBrush NormalBrush = new(Color.Parse(ChartColors.NormalWhite));
-
-    public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
-    {
-        if (value is bool isAlert && isAlert)
-            return AlertBrush;
-        return NormalBrush;
-    }
-
-    public object? ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
-        => throw new NotImplementedException();
-}
-
-/// <summary>
 /// TB3-2: 狀態顏色轉換器 - 當值為 true 時顯示綠色（正常/成功狀態）
 /// </summary>
 public class StatusColorConverter : IValueConverter

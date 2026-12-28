@@ -28,6 +28,11 @@ public class MutexProcessDetector : IProcessDetector
             }
             return false;
         }
+        catch (UnauthorizedAccessException)
+        {
+            // The mutex exists but belongs to an elevated Desktop
+            return true;
+        }
         catch (Exception ex)
         {
             Log.Warning(ex, "[Watchdog] Mutex 檢測失敗");
@@ -47,12 +52,12 @@ public class MutexProcessDetector : IProcessDetector
             }
 
             Log.Information("[Watchdog] 啟動 Desktop: {Path}", exePath);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = "--minimized",
-                UseShellExecute = false
-            });
+            using (Process.Start(new ProcessStartInfo
+                   {
+                       FileName = exePath,
+                       Arguments = "--minimized",
+                       UseShellExecute = false
+                   })) { }
         }
         catch (Exception ex)
         {

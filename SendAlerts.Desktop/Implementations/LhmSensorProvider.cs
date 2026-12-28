@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using LibreHardwareMonitor.Hardware;
 using SendAlerts.Core.Interfaces;
@@ -14,7 +15,10 @@ namespace SendAlerts.Desktop.Implementations;
 /// </summary>
 public class LhmSensorProvider : ISensorDataProvider
 {
+    private static readonly TimeSpan MinUpdateInterval = TimeSpan.FromMilliseconds(500);
+
     private readonly Computer _computer;
+    private readonly Dictionary<IHardware, long> _lastUpdates = new();
     private bool _disposed;
 
     public string SourceName => "LibreHardwareMonitor";
@@ -27,7 +31,9 @@ public class LhmSensorProvider : ISensorDataProvider
             IsGpuEnabled = true,
             IsCpuEnabled = true,
             IsMotherboardEnabled = true,
-            IsMemoryEnabled = true,
+            // LHM's memory group probes the DIMMs and selects SPD pages, which are SMBus writes.
+            // This app must never write to hardware, so keep it off.
+            IsMemoryEnabled = false,
             IsStorageEnabled = true,
             IsNetworkEnabled = true
         };
@@ -52,9 +58,18 @@ public class LhmSensorProvider : ISensorDataProvider
 
         try
         {
-            foreach (var hardware in _computer.Hardware)
+            foreach (var (hardware, displayName) in EnumerateHardware())
             {
-                CollectHardware(hardware, groups, nameFilters);
+                UpdateIfStale(hardware);
+
+                // Apply name filters
+                if (nameFilters.Length > 0 &&
+                    !nameFilters.Any(f => displayName.Contains(f, StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                CollectHardware(hardware, displayName, groups);
             }
         }
         catch (Exception ex)
@@ -65,26 +80,43 @@ public class LhmSensorProvider : ISensorDataProvider
         return groups;
     }
 
-    private static void CollectHardware(IHardware hardware, List<HwinfoSensorGroup> groups, string[] nameFilters)
+    /// <summary>
+    /// All hardware and sub-hardware in a fixed order. Repeated names get a " #2", " #3" suffix,
+    /// because LHM names identical devices (e.g. two drives of one model) the same.
+    /// </summary>
+    private IEnumerable<(IHardware Hardware, string DisplayName)> EnumerateHardware()
     {
-        hardware.Update();
+        var nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
-        var sensorName = hardware.Name;
-
-        // Apply name filters
-        if (nameFilters.Length > 0)
+        foreach (var hardware in _computer.Hardware.SelectMany(WithSubHardware))
         {
-            var match = nameFilters.Any(f =>
-                sensorName.Contains(f, StringComparison.OrdinalIgnoreCase));
-            if (!match)
-            {
-                // Still check sub-hardware
-                foreach (var sub in hardware.SubHardware)
-                    CollectHardware(sub, groups, nameFilters);
-                return;
-            }
+            var count = nameCounts.GetValueOrDefault(hardware.Name) + 1;
+            nameCounts[hardware.Name] = count;
+            yield return (hardware, count == 1 ? hardware.Name : $"{hardware.Name} #{count}");
+        }
+    }
+
+    private static IEnumerable<IHardware> WithSubHardware(IHardware hardware) =>
+        hardware.SubHardware.SelectMany(WithSubHardware).Prepend(hardware);
+
+    /// <summary>
+    /// Several chart slots can read the same hardware in one tick. LHM computes rates over the time
+    /// since the last Update(), so a second call a millisecond later would give wrong values.
+    /// </summary>
+    private void UpdateIfStale(IHardware hardware)
+    {
+        if (_lastUpdates.TryGetValue(hardware, out var last) &&
+            Stopwatch.GetElapsedTime(last) < MinUpdateInterval)
+        {
+            return;
         }
 
+        hardware.Update();
+        _lastUpdates[hardware] = Stopwatch.GetTimestamp();
+    }
+
+    private static void CollectHardware(IHardware hardware, string displayName, List<HwinfoSensorGroup> groups)
+    {
         var entries = new List<HwinfoSensorEntry>();
         foreach (var sensor in hardware.Sensors)
         {
@@ -104,13 +136,7 @@ public class LhmSensorProvider : ISensorDataProvider
 
         if (entries.Count > 0)
         {
-            groups.Add(new HwinfoSensorGroup(sensorName, entries));
-        }
-
-        // Recurse into sub-hardware
-        foreach (var sub in hardware.SubHardware)
-        {
-            CollectHardware(sub, groups, nameFilters);
+            groups.Add(new HwinfoSensorGroup(displayName, entries));
         }
     }
 
@@ -120,10 +146,12 @@ public class LhmSensorProvider : ISensorDataProvider
 
         try
         {
-            foreach (var hardware in _computer.Hardware)
+            foreach (var (hardware, displayName) in EnumerateHardware())
             {
-                var result = FindAndReadEntry(hardware, sensorName, labelOrig);
-                if (result is not null) return result;
+                if (string.Equals(displayName, sensorName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ReadHardwareEntry(hardware, labelOrig);
+                }
             }
         }
         catch (Exception ex)
@@ -134,33 +162,24 @@ public class LhmSensorProvider : ISensorDataProvider
         return null;
     }
 
-    private static HwinfoSensorEntry? FindAndReadEntry(IHardware hardware, string sensorName, string labelOrig)
+    private HwinfoSensorEntry? ReadHardwareEntry(IHardware hardware, string labelOrig)
     {
-        if (string.Equals(hardware.Name, sensorName, StringComparison.OrdinalIgnoreCase))
+        UpdateIfStale(hardware);
+        foreach (var sensor in hardware.Sensors)
         {
-            hardware.Update();
-            foreach (var sensor in hardware.Sensors)
+            var sensorLabelOrig = $"{sensor.SensorType}/{sensor.Name}";
+            if (string.Equals(sensorLabelOrig, labelOrig, StringComparison.OrdinalIgnoreCase) &&
+                sensor.Value.HasValue)
             {
-                var sensorLabelOrig = $"{sensor.SensorType}/{sensor.Name}";
-                if (string.Equals(sensorLabelOrig, labelOrig, StringComparison.OrdinalIgnoreCase) &&
-                    sensor.Value.HasValue)
-                {
-                    var label = $"{sensor.Name} [{sensor.SensorType}]";
-                    var unit = SensorTypeToUnit(sensor.SensorType);
-                    return new HwinfoSensorEntry(
-                        label, sensorLabelOrig, unit,
-                        sensor.Value.Value,
-                        sensor.Min ?? 0,
-                        sensor.Max ?? 0,
-                        0);
-                }
+                var label = $"{sensor.Name} [{sensor.SensorType}]";
+                var unit = SensorTypeToUnit(sensor.SensorType);
+                return new HwinfoSensorEntry(
+                    label, sensorLabelOrig, unit,
+                    sensor.Value.Value,
+                    sensor.Min ?? 0,
+                    sensor.Max ?? 0,
+                    0);
             }
-        }
-
-        foreach (var sub in hardware.SubHardware)
-        {
-            var result = FindAndReadEntry(sub, sensorName, labelOrig);
-            if (result is not null) return result;
         }
 
         return null;
@@ -184,7 +203,9 @@ public class LhmSensorProvider : ISensorDataProvider
         SensorType.SmallData => "MB",
         SensorType.Throughput => "B/s",
         SensorType.TimeSpan => "s",
-        SensorType.Energy => "Wh",
+        SensorType.Energy => "mWh",
+        SensorType.Timing => "ns",
+        SensorType.Conductivity => "\u00b5S/cm",
         SensorType.Noise => "dBA",
         SensorType.Humidity => "%",
         _ => ""

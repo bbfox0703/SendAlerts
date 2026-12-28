@@ -5,23 +5,16 @@ REM Example: test-alert.bat Critical "Test alert!"
 
 setlocal
 
-set GROUP=%~1
-set MESSAGE=%~2
+set "GROUP=%~1"
+set "MESSAGE=%~2"
 
-if "%GROUP%"=="" set GROUP=Default
-if "%MESSAGE%"=="" set MESSAGE=Test alert from batch script
+if "%GROUP%"=="" set "GROUP=Default"
+if "%MESSAGE%"=="" set "MESSAGE=Test alert from batch script"
 
 echo [test-alert] Sending alert to SendAlerts...
-echo [test-alert] Group: %GROUP%
-echo [test-alert] Message: %MESSAGE%
+echo [test-alert] Group: "%GROUP%"
+echo [test-alert] Message: "%MESSAGE%"
 
-powershell -NoProfile -Command ^
-    "$msg = '{\"GroupName\":\"%GROUP%\",\"CustomMessage\":\"%MESSAGE%\"}'; " ^
-    "$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'sendalerts-pipe', 'Out'); " ^
-    "try { $pipe.Connect(3000); " ^
-    "$writer = New-Object System.IO.StreamWriter($pipe); " ^
-    "$writer.Write($msg); $writer.Flush(); $pipe.Close(); " ^
-    "Write-Host '[test-alert] Success!' -ForegroundColor Green " ^
-    "} catch { Write-Host '[test-alert] Failed:' $_.Exception.Message -ForegroundColor Red; exit 1 }"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0send-alert.ps1" -GroupName "%GROUP%" -Message "%MESSAGE%"
 
-endlocal
+endlocal & exit /b %ERRORLEVEL%

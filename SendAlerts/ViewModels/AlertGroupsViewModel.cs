@@ -1,6 +1,7 @@
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -162,6 +163,13 @@ public partial class AlertGroupsViewModel : ViewModelBase
 
         if (updatedGroup != null)
         {
+            if (_settings.AlertGroups.Any(g => !ReferenceEquals(g, existingGroup) &&
+                    g.Name.Equals(updatedGroup.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                StatusMessage = _loc.GetString("Msg_DuplicateId", updatedGroup.Name);
+                return;
+            }
+
             // 更新設定
             var index = _settings.AlertGroups.IndexOf(existingGroup);
             if (index >= 0)
@@ -219,6 +227,9 @@ public partial class AlertGroupsViewModel : ViewModelBase
     {
         if (SelectedGroup == null) return;
 
+        // The selection can change or be cleared while the test is running
+        var groupName = SelectedGroup.Name;
+
         var alertService = ServiceLocator.AlertService;
         if (alertService == null)
         {
@@ -227,31 +238,31 @@ public partial class AlertGroupsViewModel : ViewModelBase
         }
 
         IsTesting = true;
-        StatusMessage = _loc.GetString("Msg_Testing", SelectedGroup.Name);
+        StatusMessage = _loc.GetString("Msg_Testing", groupName);
 
         try
         {
-            var result = await alertService.TestGroupAsync(SelectedGroup.Name);
+            var result = await alertService.TestGroupAsync(groupName);
 
             // 組合每個 Action 的詳細結果
             var details = new System.Text.StringBuilder();
             foreach (var (actionId, actionResult) in result.ActionResults)
             {
-                var icon = actionResult.Success ? "OK" : "FAIL";
+                var icon = actionResult.WasSkipped ? "SKIP" : actionResult.Success ? "OK" : "FAIL";
                 details.Append($"  [{icon}] {actionId}: {actionResult.Message}\n");
             }
             foreach (var missing in result.MissingActions)
                 details.Append($"  [MISS] {missing}\n");
 
             StatusMessage = result.Success
-                ? _loc.GetString("Msg_GroupSent", SelectedGroup.Name, result.ExecutedActions.Count, result.TotalActions) + $"\n{details}"
-                : _loc.GetString("Msg_GroupPartialFailed", SelectedGroup.Name, result.ExecutedActions.Count, result.TotalActions) + $"\n{details}" +
+                ? _loc.GetString("Msg_GroupSent", groupName, result.ExecutedActions.Count, result.TotalActions) + $"\n{details}"
+                : _loc.GetString("Msg_GroupPartialFailed", groupName, result.ExecutedActions.Count, result.TotalActions) + $"\n{details}" +
                   (result.ErrorMessage ?? "");
         }
         catch (Exception ex)
         {
             StatusMessage = _loc.GetString("Msg_TestError", ex.Message);
-            Log.Error(ex, "[AlertGroupsViewModel] Test group failed: {Name}", SelectedGroup.Name);
+            Log.Error(ex, "[AlertGroupsViewModel] Test group failed: {Name}", groupName);
         }
         finally
         {
@@ -287,6 +298,8 @@ public partial class AlertGroupsViewModel : ViewModelBase
 
         try
         {
+            // Actions and groups are ignored at startup unless this mode is on
+            _settings.UseAlertCenterMode = true;
             _settingsService.Save(_settings);
 
             // 重新載入 AlertService
@@ -413,7 +426,7 @@ public partial class AlertGroupItem : ObservableObject
     public string GetCliCommand()
     {
         var cliPath = GetCliFullPath();
-        return $"\"{cliPath}\" send -g {Name} -m \"Your message here\"";
+        return $"\"{cliPath}\" send -g \"{Name}\" -m \"Your message here\"";
     }
 
     /// <summary>
@@ -425,8 +438,13 @@ public partial class AlertGroupItem : ObservableObject
         var vbsPath = System.IO.Path.Combine(
             System.IO.Path.GetDirectoryName(cliPath) ?? "",
             "SendAlerts-cli-silent.vbs");
-        return $"wscript.exe \"{vbsPath}\" send -g {Name} -m \"Your message here\"";
+        return $"wscript.exe \"{vbsPath}\" send -g \"{Name}\" -m \"Your message here\"";
     }
+
+    /// <summary>
+    /// JSON-escaped name. The encoder also escapes single quotes, so it is safe in a single-quoted PowerShell string.
+    /// </summary>
+    private string JsonName => JsonEncodedText.Encode(Name).ToString();
 
     /// <summary>
     /// 取得呼叫此 Group 的 HTTP API PowerShell 指令 (遠端用)
@@ -436,7 +454,7 @@ public partial class AlertGroupItem : ObservableObject
         return $"Invoke-RestMethod -Uri \"http://<HOST>:{port}/api/send\" -Method POST " +
                $"-Headers @{{ \"X-API-Key\" = \"<YOUR_API_KEY>\" }} " +
                $"-ContentType \"application/json\" " +
-               $"-Body '{{\"GroupName\":\"{Name}\",\"CustomMessage\":\"Your message here\"}}'";
+               $"-Body '{{\"groupName\":\"{JsonName}\",\"message\":\"Your message here\"}}'";
     }
 
     /// <summary>
@@ -444,8 +462,11 @@ public partial class AlertGroupItem : ObservableObject
     /// </summary>
     public string GetPowerShellCommand()
     {
-        return $"'{{\"GroupName\":\"{Name}\",\"CustomMessage\":\"Your message here\"}}' | " +
-               @"Out-File -FilePath \\.\pipe\sendalerts-pipe -Encoding utf8";
+        // Windows PowerShell 5.1 cannot open \\.\ paths with Out-File, so use the pipe client directly
+        return "$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'sendalerts-pipe', 'Out'); " +
+               "$pipe.Connect(3000); $writer = New-Object System.IO.StreamWriter($pipe); " +
+               $"$writer.Write('{{\"GroupName\":\"{JsonName}\",\"CustomMessage\":\"Your message here\"}}'); " +
+               "$writer.Dispose(); $pipe.Dispose()";
     }
 
     /// <summary>

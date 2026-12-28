@@ -48,20 +48,21 @@ jobs:
 
       - name: Verify publish output
         shell: pwsh
-        # publish.cmd does not fail-fast; if any of the three dotnet publish
-        # steps fails silently the workflow would otherwise ship a broken zip.
+        # publish.cmd stops at the first failure; this also catches a publish that
+        # succeeds without producing the expected exe.
         run: |
           $required = 'SendAlerts.Desktop.exe', 'SendAlerts-cli.exe', 'SendAlerts.Watchdog.exe'
           foreach ($f in $required) {
             if (-not (Test-Path "publish/$f")) {
-              throw "Missing publish/$f — publish.cmd may have failed silently"
+              throw "Missing publish/$f after publish.cmd"
             }
           }
 
       - name: Package publish/ into zip + sha256
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          # A manual run can be on a branch such as feature/x
+          $tag = $env:GITHUB_REF_NAME -replace '[\\/]', '-'
           $zip = "SendAlerts-$tag-win-x64.zip"
           Compress-Archive -Path publish/* -DestinationPath $zip -Force
           $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

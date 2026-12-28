@@ -206,6 +206,7 @@
                        Text="{Binding StatusMessage}"
                        Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                        FontSize="11"
+                       TextWrapping="Wrap"
                        Margin="0,8,0,0"
                        IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
 

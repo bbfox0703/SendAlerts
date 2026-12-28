@@ -87,9 +87,6 @@
   <data name="Settings_SamplingInterval_Desc" xml:space="preserve">
     <value>How often to read hardware data for display</value>
   </data>
-  <data name="Settings_HttpApi" xml:space="preserve">
-    <value>HTTP API</value>
-  </data>
   <data name="Settings_HttpApi_Enable" xml:space="preserve">
     <value>Enable HTTP API</value>
   </data>
@@ -108,6 +105,9 @@
   <data name="Settings_HttpApi_RestartRequired" xml:space="preserve">
     <value>Note: Changes to HTTP API settings require restarting the application.</value>
   </data>
+  <data name="Settings_HttpApi_KeyRequired" xml:space="preserve">
+    <value>An API key is required to enable the HTTP API. Click Generate to create one.</value>
+  </data>
   <data name="Settings_HttpApi_ExampleCommands" xml:space="preserve">
     <value>Example Commands</value>
   </data>
@@ -123,9 +123,6 @@
   <data name="Settings_Language" xml:space="preserve">
     <value>Language</value>
   </data>
-  <data name="Settings_Language_Auto" xml:space="preserve">
-    <value>Auto (System Default)</value>
-  </data>
   <data name="Settings_Language_Desc" xml:space="preserve">
     <value>Application language. Restart required to apply.</value>
   </data>
@@ -140,9 +137,6 @@
   </data>
 
   <!-- Main Window -->
-  <data name="Main_Title" xml:space="preserve">
-    <value>SendAlerts - Hardware Alert Relay Station</value>
-  </data>
   <data name="Main_AlertActions" xml:space="preserve">
     <value>Alert Actions</value>
   </data>
@@ -152,17 +146,14 @@
   <data name="Main_DisplayOnly" xml:space="preserve">
     <value>Display Only - Use external tools (i.e. HWiNFO) to trigger alerts via Named Pipe</value>
   </data>
-  <data name="Main_PipeConnected" xml:space="preserve">
-    <value>Pipe: Connected</value>
-  </data>
-  <data name="Main_PipeDisconnected" xml:space="preserve">
-    <value>Pipe: Disconnected</value>
-  </data>
   <data name="Main_RecentAlerts" xml:space="preserve">
     <value>Recent Alerts</value>
   </data>
   <data name="Main_Log" xml:space="preserve">
     <value>Log</value>
+  </data>
+  <data name="Main_AddChart" xml:space="preserve">
+    <value>+ Chart {0}</value>
   </data>
 
   <!-- Log Window -->
@@ -300,23 +291,17 @@
   <data name="Msg_SaveFailed" xml:space="preserve">
     <value>Save failed: {0}</value>
   </data>
-  <data name="Msg_TestSuccess" xml:space="preserve">
-    <value>Test successful</value>
+  <data name="Msg_SettingsUnreadable" xml:space="preserve">
+    <value>Settings file could not be read, so the change was not saved</value>
   </data>
-  <data name="Msg_TestFailed" xml:space="preserve">
-    <value>Test failed</value>
+  <data name="Msg_CopyFailed" xml:space="preserve">
+    <value>Could not copy to clipboard. Please try again.</value>
   </data>
   <data name="Msg_TestError" xml:space="preserve">
     <value>Test error: {0}</value>
   </data>
   <data name="Msg_Testing" xml:space="preserve">
     <value>Testing: {0}...</value>
-  </data>
-  <data name="Msg_DeleteConfirm" xml:space="preserve">
-    <value>Are you sure you want to delete this item?</value>
-  </data>
-  <data name="Msg_RestartRequired" xml:space="preserve">
-    <value>Please restart the application for changes to take effect.</value>
   </data>
   <data name="Msg_Loaded" xml:space="preserve">
     <value>Loaded {0} items</value>
@@ -369,12 +354,6 @@
   <data name="Msg_ActionTestMessage" xml:space="preserve">
     <value>[TEST] This is a test message</value>
   </data>
-  <data name="SwitchProvider_Tooltip" xml:space="preserve">
-    <value>Click to switch to: {0}</value>
-  </data>
-  <data name="SwitchProvider_NoOther" xml:space="preserve">
-    <value>No other provider available</value>
-  </data>
   <data name="Settings_Startup" xml:space="preserve">
     <value>Startup</value>
   </data>
@@ -386,6 +365,9 @@
   </data>
   <data name="Settings_Startup_NotSupported" xml:space="preserve">
     <value>Auto-start is not supported on this platform.</value>
+  </data>
+  <data name="Settings_Startup_ChangeFailed" xml:space="preserve">
+    <value>Other settings were saved, but the auto-start setting could not be changed. It may be blocked by system policy or security software.</value>
   </data>
   <data name="Settings_Watchdog" xml:space="preserve">
     <value>Watchdog</value>
@@ -409,37 +391,7 @@
   </data>
 
   <!-- HWiNFO Chart -->
-  <data name="HWiNFO_Toggle" xml:space="preserve">
-    <value>HWiNFO Chart</value>
-  </data>
-  <data name="HWiNFO_ToggleTooltip" xml:space="preserve">
-    <value>Toggle HWiNFO sensor chart</value>
-  </data>
-  <data name="HWiNFO_Apply" xml:space="preserve">
-    <value>Apply</value>
-  </data>
-  <data name="HWiNFO_ApplyTooltip" xml:space="preserve">
-    <value>Apply selected sensor to chart</value>
-  </data>
-  <data name="HWiNFO_FilterWatermark" xml:space="preserve">
-    <value>Filter...</value>
-  </data>
-  <data name="HWiNFO_RefreshTooltip" xml:space="preserve">
-    <value>Refresh sensor list</value>
-  </data>
-  <data name="HWiNFO_ShmNotFound" xml:space="preserve">
-    <value>HWiNFO Shared Memory not found. Please ensure HWiNFO64 is running with Shared Memory Support enabled (Settings > Shared Memory > Enable).</value>
-  </data>
   <!-- Chart Source -->
-  <data name="Chart_SourceOff" xml:space="preserve">
-    <value>Off</value>
-  </data>
-  <data name="Chart_SourceTooltip" xml:space="preserve">
-    <value>Select chart data source</value>
-  </data>
-  <data name="Chart_SensorChart" xml:space="preserve">
-    <value>Sensor Chart</value>
-  </data>
   <data name="Chart_ConfigTitle" xml:space="preserve">
     <value>Chart Config</value>
   </data>

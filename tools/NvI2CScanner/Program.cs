@@ -2,7 +2,11 @@
 // NvI2CScanner — NVIDIA GPU I2C Bus Scanner
 //
 // Scans the I2C bus on NVIDIA GPUs via NvAPI to discover devices.
-// READ-ONLY tool, no writes are performed.
+// READ-ONLY tool: no register or data writes are performed.
+//   - Scans use receive-byte only (nothing is sent after the device address).
+//   - --dump sends a register pointer before reading, and --diag does so for the
+//     EDID EEPROM (0x50/0x51) only. Devices that could treat that byte as data
+//     or as a command are refused by --dump.
 //
 // Usage:  dotnet run                          (quick scan)
 //         dotnet run -- --full                (all addresses 0x03-0x77)
@@ -19,7 +23,8 @@ Console.OutputEncoding = Encoding.UTF8;
 
 Console.WriteLine("╔══════════════════════════════════════════════════╗");
 Console.WriteLine("║     NvI2CScanner — NVIDIA GPU I2C Bus Scanner  ║");
-Console.WriteLine("║     READ-ONLY: No writes will be performed      ║");
+Console.WriteLine("║     READ-ONLY: scans use receive-byte only      ║");
+Console.WriteLine("║     (--dump sends a register pointer first)     ║");
 Console.WriteLine("╚══════════════════════════════════════════════════╝");
 Console.WriteLine();
 
@@ -34,19 +39,36 @@ int? dumpPort = null;
 if (dumpMode)
 {
     int idx = Array.IndexOf(args, "--dump");
-    if (idx + 3 >= args.Length)
+    bool valid = idx + 3 < args.Length
+        && TryParseByte(args[idx + 1], out dumpAddr) && dumpAddr <= 0x7F
+        && TryParseByte(args[idx + 2], out dumpReg)
+        && int.TryParse(args[idx + 3], out dumpLen)
+        && dumpLen >= 1 && dumpLen <= 256 - dumpReg;
+
+    int portIdx = Array.IndexOf(args, "--port");
+    if (portIdx >= 0)
+    {
+        int port = -1;
+        valid = valid && portIdx + 1 < args.Length
+            && int.TryParse(args[portIdx + 1], out port) && port is >= 0 and <= 7;
+        dumpPort = port;
+    }
+
+    if (!valid)
     {
         Console.WriteLine("Usage: --dump <i2cAddr> <register> <length> [--port N]");
+        Console.WriteLine("  register + length must not exceed 256; N is 0-7");
         Console.WriteLine("  Example: --dump 0x2B 0x80 24 --port 1");
         return 1;
     }
-    dumpAddr = ParseByte(args[idx + 1]);
-    dumpReg = ParseByte(args[idx + 2]);
-    dumpLen = int.Parse(args[idx + 3]);
 
-    int portIdx = Array.IndexOf(args, "--port");
-    if (portIdx >= 0 && portIdx + 1 < args.Length)
-        dumpPort = int.Parse(args[portIdx + 1]);
+    if (dumpAddr is (>= 0x20 and <= 0x27) or (>= 0x38 and <= 0x3F) or (>= 0x60 and <= 0x77))
+    {
+        Console.WriteLine($"[ERROR] Refusing to dump 0x{dumpAddr:X2} ({GuessDevice(dumpAddr)}).");
+        Console.WriteLine("  A dump sends the register number to the device first. GPIO expanders and I2C");
+        Console.WriteLine("  multiplexers take that byte as data, and a VRM controller may run it as a PMBus command.");
+        return 1;
+    }
 }
 
 // --- Initialize NvAPI ---
@@ -68,7 +90,7 @@ if (!NvApi.HasI2CReadEx)
 bool isAdmin = false;
 if (OperatingSystem.IsWindows())
 {
-    var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+    using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
     var principal = new System.Security.Principal.WindowsPrincipal(identity);
     isAdmin = principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
 }
@@ -171,8 +193,10 @@ static void RunDiagnostic(IntPtr gpuHandle)
             var results = new List<(byte addr, NvApi.NvStatus status)>();
             foreach (var addr in testAddrs)
             {
+                // Only the EDID EEPROM gets a register pointer; other devices may take it as data
+                byte regAddrSize = addr is 0x50 or 0x51 ? strat.regAddrSize : (byte)0;
                 var s = NvApi.I2CProbe(gpuHandle, port, addr, strat.isDDC, strat.isPortIdSet,
-                                        strat.regAddrSize, strat.regAddr, strat.speed);
+                                        regAddrSize, strat.regAddr, strat.speed);
                 results.Add((addr, s));
                 if (s == NvApi.NvStatus.OK) anyOnPort = true;
             }
@@ -246,7 +270,11 @@ static void ScanAllStrategies(IntPtr gpuHandle, bool fullScan)
             // Quick probe: test 0x50 first to see if this port+strategy combo works at all
             // (skip if PortIdNotFound)
             var probeStatus = NvApi.I2CProbe(gpuHandle, port, 0x50, strat.isDDC, strat.isPortIdSet,
-                                              1, 0x00, strat.speed);
+                                              0, 0x00, strat.speed);
+            if (probeStatus == NvApi.NvStatus.InvalidArgument)
+            {
+                Console.WriteLine($"  Port {port} [{strat.name}]: driver rejected the receive-byte probe (InvalidArgument), skipped");
+            }
             bool portValid = probeStatus != NvApi.NvStatus.PortIdNotFound &&
                              probeStatus != NvApi.NvStatus.InvalidArgument;
 
@@ -271,7 +299,7 @@ static void ScanAllStrategies(IntPtr gpuHandle, bool fullScan)
                     }
 
                     var status = NvApi.I2CProbe(gpuHandle, port, addr, strat.isDDC, strat.isPortIdSet,
-                                                 1, 0x00, strat.speed);
+                                                 0, 0x00, strat.speed);
                     if (status == NvApi.NvStatus.OK)
                     {
                         Console.ForegroundColor = ConsoleColor.Green;
@@ -326,6 +354,7 @@ static string GuessDevice(byte addr) => addr switch
     >= 0x20 and <= 0x27 => "GPIO Expander (PCF8574/MCP23008)",
     0x2B => "Possible INA3221 / ASUS Astral 12VHPWR monitor",
     >= 0x2C and <= 0x2F => "INA3221 / current-voltage sensor",
+    >= 0x38 and <= 0x3F => "GPIO Expander (PCF8574A)",
     >= 0x40 and <= 0x4F => "INA219/INA226 power monitor or TMP75 temp sensor",
     >= 0x50 and <= 0x57 => "EEPROM (EDID/config)",
     >= 0x58 and <= 0x5F => "EEPROM / misc",
@@ -447,7 +476,7 @@ static void PrintInterpretation(byte[] data, byte startReg)
             int ri = reversed.Length - 1 - i;
             reversed[i] = (ushort)((data[ri * 2] << 8) | data[ri * 2 + 1]);
         }
-        for (int i = 0; i < reversed.Length; i += 2)
+        for (int i = 0; i + 1 < reversed.Length; i += 2)
         {
             float current = reversed[i] / 1000f;
             float voltage = reversed[i + 1] / 1000f;
@@ -457,12 +486,12 @@ static void PrintInterpretation(byte[] data, byte startReg)
     }
 }
 
-static byte ParseByte(string s)
+static bool TryParseByte(string s, out byte value)
 {
     s = s.Trim();
     if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-        return byte.Parse(s[2..], System.Globalization.NumberStyles.HexNumber);
-    return byte.Parse(s);
+        return byte.TryParse(s[2..], System.Globalization.NumberStyles.HexNumber, null, out value);
+    return byte.TryParse(s, out value);
 }
 
 // ==========================================================================

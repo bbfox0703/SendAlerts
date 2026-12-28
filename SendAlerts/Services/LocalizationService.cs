@@ -139,29 +139,6 @@ public class LocalizationService : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 變更語系
-    /// </summary>
-    /// <param name="languageCode">語系代碼 (如 "en", "zh-TW", "ja")</param>
-    public void ChangeLanguage(string languageCode)
-    {
-        if (languageCode == "auto")
-        {
-            SetCulture(GetSystemCulture());
-        }
-        else
-        {
-            try
-            {
-                SetCulture(new CultureInfo(languageCode));
-            }
-            catch (CultureNotFoundException)
-            {
-                // 無效的語系代碼，忽略
-            }
-        }
-    }
-
-    /// <summary>
     /// 取得本地化字串
     /// </summary>
     /// <param name="key">資源鍵</param>

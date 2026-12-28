@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using SendAlerts.Models;
@@ -12,11 +13,14 @@ namespace SendAlerts.Views;
 /// </summary>
 public partial class AlertGroupsWindow : Window
 {
+    private readonly AlertGroupsViewModel _viewModel;
+
     public AlertGroupsWindow()
     {
         InitializeComponent();
 
         var viewModel = new AlertGroupsViewModel();
+        _viewModel = viewModel;
         DataContext = viewModel;
 
         // 訂閱關閉請求
@@ -37,7 +41,7 @@ public partial class AlertGroupsWindow : Window
     /// </summary>
     private async Task<AlertGroup?> OnAddGroupRequested()
     {
-        var dialog = new EditGroupDialog();
+        var dialog = new EditGroupDialog(null, _viewModel.Groups.Select(g => g.Name));
         var result = await dialog.ShowDialog<bool?>(this);
 
         if (result == true)
@@ -52,7 +56,8 @@ public partial class AlertGroupsWindow : Window
     /// </summary>
     private async Task<AlertGroup?> OnEditGroupRequested(AlertGroup existingGroup)
     {
-        var dialog = new EditGroupDialog(existingGroup);
+        var dialog = new EditGroupDialog(existingGroup,
+            _viewModel.Groups.Select(g => g.Name).Where(n => n != existingGroup.Name));
         var result = await dialog.ShowDialog<bool?>(this);
 
         if (result == true)

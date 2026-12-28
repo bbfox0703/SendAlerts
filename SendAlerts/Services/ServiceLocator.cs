@@ -54,6 +54,11 @@ public static class ServiceLocator
     public static IHttpUrlAclManager? HttpUrlAclManager { get; set; }
 
     /// <summary>
+    /// Shell 命令提供者（命令列警報動作使用）
+    /// </summary>
+    public static IShellCommandProvider? ShellCommandProvider { get; set; }
+
+    /// <summary>
     /// HWiNFO Shared Memory 資料提供者
     /// </summary>
     public static IHwinfoProvider? HwinfoProvider { get; set; }
@@ -156,18 +161,6 @@ public static class ServiceLocator
             }
         }
 
-        AlertHistoryChanged?.Invoke(null, EventArgs.Empty);
-    }
-
-    /// <summary>
-    /// 清除歷史紀錄
-    /// </summary>
-    public static void ClearAlertHistory()
-    {
-        lock (_historyLock)
-        {
-            _alertHistory.Clear();
-        }
         AlertHistoryChanged?.Invoke(null, EventArgs.Empty);
     }
 

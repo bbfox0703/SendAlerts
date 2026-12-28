@@ -29,7 +29,7 @@ public interface IGpuProvider : IDisposable
     string GetGpuName();
     GpuReading GetCurrentReading(); // 核心：每秒呼叫一次獲取數據
     bool IsAvailable { get; }        // 用於偵測是否抓得到硬體
-    float PowerLimit { get; }        // GPU 功耗限制 (W) 或網路頻寬上限 (KB/s)
+    float PowerLimit { get; }        // GPU 功耗限制 (W)，CPU/Network 模式為記憶體總量 (GB)
 
     // 硬體模式與動態標籤
     HardwareMode Mode { get; }

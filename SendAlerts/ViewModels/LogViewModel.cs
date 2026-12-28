@@ -11,7 +11,6 @@ public partial class LogViewModel : ViewModelBase
 
     public string Loc_Title => _loc["Log_Title"];
     public string Loc_Clear => _loc["Log_Clear"];
-    public string Loc_Close => _loc["Close"];
 
     public ObservableCollection<string> LogEntries => InMemoryLogSink.Instance.LogEntries;
 

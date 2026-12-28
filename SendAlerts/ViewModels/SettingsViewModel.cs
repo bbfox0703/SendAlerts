@@ -6,6 +6,8 @@ using Serilog;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
 
 namespace SendAlerts.ViewModels;
 
@@ -87,18 +89,13 @@ public partial class SettingsViewModel : ViewModelBase
     /// </summary>
     public bool HasApiKey => !string.IsNullOrEmpty(HttpApiKey);
 
-    /// <summary>
-    /// HTTP API 需要重啟才能生效
-    /// </summary>
-    public event Action? HttpApiSettingsChanged;
-
     public event Action? OnSaved;
     public event Action? OnCancelled;
 
     /// <summary>
-    /// 複製 API Key 到剪貼簿的請求事件
+    /// 複製 API Key 到剪貼簿的請求事件，回傳是否複製成功
     /// </summary>
-    public event Action<string>? CopyToClipboardRequested;
+    public event Func<string, Task<bool>>? CopyToClipboardRequested;
 
     public SettingsViewModel(ISettingsService settingsService)
     {
@@ -114,7 +111,8 @@ public partial class SettingsViewModel : ViewModelBase
         SamplingIntervalSeconds = _settings.SamplingIntervalSeconds;
         HttpApiEnabled = _settings.HttpApiEnabled;
         HttpApiPort = _settings.HttpApiPort;
-        HttpApiKey = _settings.HttpApiKey;
+        // A key that could not be decrypted is shown as blank
+        HttpApiKey = CredentialProtector.IsEncrypted(_settings.HttpApiKey) ? string.Empty : _settings.HttpApiKey;
 
         // 載入啟動設定 (透過抽象層)
         StartupEnabled = ServiceLocator.StartupManager?.IsStartupEnabled() ?? false;
@@ -158,12 +156,11 @@ public partial class SettingsViewModel : ViewModelBase
     /// 複製 API Key 到剪貼簿
     /// </summary>
     [RelayCommand]
-    private void CopyApiKey()
+    private async Task CopyApiKeyAsync()
     {
         if (!string.IsNullOrEmpty(HttpApiKey))
         {
-            CopyToClipboardRequested?.Invoke(HttpApiKey);
-            StatusMessage = _loc["Settings_ApiKeyCopied"];
+            await CopyAsync(HttpApiKey, "Settings_ApiKeyCopied");
         }
     }
 
@@ -171,11 +168,16 @@ public partial class SettingsViewModel : ViewModelBase
     /// 複製範例指令到剪貼簿
     /// </summary>
     [RelayCommand]
-    private void CopyExampleCommand()
+    private async Task CopyExampleCommandAsync()
     {
         var example = GetPowerShellExample();
-        CopyToClipboardRequested?.Invoke(example);
-        StatusMessage = _loc["Settings_ExampleCopied"];
+        await CopyAsync(example, "Settings_ExampleCopied");
+    }
+
+    private async Task CopyAsync(string text, string copiedKey)
+    {
+        var copied = CopyToClipboardRequested != null && await CopyToClipboardRequested.Invoke(text);
+        StatusMessage = _loc[copied ? copiedKey : "Msg_CopyFailed"];
     }
 
     /// <summary>
@@ -190,39 +192,23 @@ Invoke-RestMethod -Uri ""http://YOUR_IP:{HttpApiPort}/api/send"" -Method Post -H
     }
 
     /// <summary>
-    /// 取得 Python 範例指令
-    /// </summary>
-    public string GetPythonExample()
-    {
-        return $@"# Python Example
-import requests
-
-url = ""http://YOUR_IP:{HttpApiPort}/api/send""
-headers = {{""X-API-Key"": ""{HttpApiKey}""}}
-data = {{""groupName"": ""Critical"", ""message"": ""Your alert message""}}
-
-response = requests.post(url, json=data, headers=headers)
-print(response.json())";
-    }
-
-    /// <summary>
     /// 產生隨機 API Key (32 字元)
     /// </summary>
     private static string GenerateRandomKey()
     {
         const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        var random = new Random();
-        var key = new char[32];
-        for (int i = 0; i < key.Length; i++)
-        {
-            key[i] = chars[random.Next(chars.Length)];
-        }
-        return new string(key);
+        return RandomNumberGenerator.GetString(chars, 32);
     }
 
     [RelayCommand]
     private void Save()
     {
+        if (HttpApiEnabled && string.IsNullOrWhiteSpace(HttpApiKey))
+        {
+            StatusMessage = _loc["Settings_HttpApi_KeyRequired"];
+            return;
+        }
+
         // Validate
         if (SamplingIntervalSeconds < AppConstants.SamplingIntervalMin || SamplingIntervalSeconds > AppConstants.SamplingIntervalMax)
         {
@@ -234,44 +220,54 @@ print(response.json())";
             HttpApiPort = Math.Clamp(HttpApiPort, 1024, 65535);
         }
 
-        // 檢查 HTTP API 設定是否變更
-        var httpSettingsChanged = _settings.HttpApiEnabled != HttpApiEnabled ||
-                                  _settings.HttpApiPort != HttpApiPort ||
-                                  _settings.HttpApiKey != HttpApiKey;
-
         // 檢查語系設定是否變更
         var newLangCode = SelectedLanguage?.Code == "auto" ? null : SelectedLanguage?.Code;
         var languageChanged = _settings.Language != newLangCode;
+
+        // Save to settings
+        _settings.SamplingIntervalSeconds = SamplingIntervalSeconds;
+        _settings.HttpApiEnabled = HttpApiEnabled;
+        _settings.HttpApiPort = HttpApiPort;
+        // Keep a stored key that could not be decrypted unless a new one was generated
+        if (!string.IsNullOrEmpty(HttpApiKey) || !CredentialProtector.IsEncrypted(_settings.HttpApiKey))
+            _settings.HttpApiKey = HttpApiKey;
+        _settings.WatchdogEnabled = WatchdogEnabled;
+        _settings.ShutdownWatchdogOnExit = ShutdownWatchdogOnExit;
+        _settings.Language = newLangCode;
+
+        try
+        {
+            _settingsService.Save(_settings);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = _loc.GetString("Msg_SaveFailed", ex.Message);
+            Log.Error(ex, "[SettingsViewModel] Failed to save settings");
+            return;
+        }
+        HasChanges = false;
+
+        Log.Information("設定已儲存 | 取樣間隔: {S} 秒 | HTTP API: {Enabled}",
+            SamplingIntervalSeconds, HttpApiEnabled ? "啟用" : "停用");
 
         // 儲存啟動設定 (透過抽象層，不存入 AppSettings)
         var startupMgr = ServiceLocator.StartupManager;
         if (startupMgr != null && startupMgr.IsSupported)
         {
             var currentEnabled = startupMgr.IsStartupEnabled();
+            var startupChanged = true;
             if (StartupEnabled && !currentEnabled)
-                startupMgr.EnableStartup();
+                startupChanged = startupMgr.EnableStartup();
             else if (!StartupEnabled && currentEnabled)
-                startupMgr.DisableStartup();
-        }
+                startupChanged = startupMgr.DisableStartup();
 
-        // Save to settings
-        _settings.SamplingIntervalSeconds = SamplingIntervalSeconds;
-        _settings.HttpApiEnabled = HttpApiEnabled;
-        _settings.HttpApiPort = HttpApiPort;
-        _settings.HttpApiKey = HttpApiKey;
-        _settings.WatchdogEnabled = WatchdogEnabled;
-        _settings.ShutdownWatchdogOnExit = ShutdownWatchdogOnExit;
-        _settings.Language = newLangCode;
-
-        _settingsService.Save(_settings);
-        HasChanges = false;
-
-        Log.Information("設定已儲存 | 取樣間隔: {S} 秒 | HTTP API: {Enabled}",
-            SamplingIntervalSeconds, HttpApiEnabled ? "啟用" : "停用");
-
-        if (httpSettingsChanged)
-        {
-            HttpApiSettingsChanged?.Invoke();
+            if (!startupChanged)
+            {
+                Log.Warning("[SettingsViewModel] Failed to change the startup entry");
+                StartupEnabled = startupMgr.IsStartupEnabled();
+                StatusMessage = _loc["Settings_Startup_ChangeFailed"];
+                return;
+            }
         }
 
         OnSaved?.Invoke();

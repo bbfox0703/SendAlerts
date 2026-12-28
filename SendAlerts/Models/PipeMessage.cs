@@ -142,6 +142,9 @@ public static class PipeMessageParser
     /// <returns>解析結果</returns>
     public static PipeMessageParseResult Parse(string? json)
     {
+        // Some clients prepend a UTF-8 BOM, which JsonSerializer rejects
+        json = json?.TrimStart('\uFEFF');
+
         // 檢查空訊息
         if (string.IsNullOrWhiteSpace(json))
         {

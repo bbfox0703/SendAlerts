@@ -20,6 +20,7 @@ class Program
 {
     private const string PipeName = AppConstants.PipeName;
     private const int DefaultTimeout = 3000;
+    private const int StartupTimeout = 15000;
 
     static async Task<int> Main(string[] args)
     {
@@ -37,7 +38,9 @@ class Program
         var testCommand = CreateTestCommand();
         rootCommand.Subcommands.Add(testCommand);
 
-        return await rootCommand.Parse(args).InvokeAsync();
+        // No response files: a message may start with '@' (e.g. a Discord "@everyone" mention)
+        var configuration = new ParserConfiguration { ResponseFileTokenReplacer = null };
+        return await rootCommand.Parse(args, configuration).InvokeAsync();
     }
 
     /// <summary>
@@ -144,11 +147,9 @@ class Program
 
             if (TryStartDesktop())
             {
-                // 等待 Desktop 啟動並重試連接
+                // 等待 Desktop 啟動並重試連接 (ConnectAsync 會持續等到 Pipe 出現)
                 Console.WriteLine("[SendAlerts-cli] Waiting for SendAlerts to start...");
-                await Task.Delay(3000); // 等待 3 秒讓 Desktop 啟動
-
-                connected = await TryConnectAndSendAsync(jsonMessage, timeout);
+                connected = await TryConnectAndSendAsync(jsonMessage, Math.Max(timeout, StartupTimeout));
             }
         }
 

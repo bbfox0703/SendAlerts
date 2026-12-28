@@ -68,8 +68,6 @@ public static class ChartColors
     // ── Converters / Status Indicators ─────────────────────────────────
     public const string StatusActive = "#32CD32";      // LimeGreen
     public const string StatusInactive = "#808080";    // Gray
-    public const string AlertRed = "#FF0000";
-    public const string NormalWhite = "#FFFFFF";
     public const string EnabledGreen = "#2E7D32";      // RGB(46,125,50)
     public const string DisabledGray = "#787878";      // RGB(120,120,120)
     public const string EnabledFg = "#FFFFFF";

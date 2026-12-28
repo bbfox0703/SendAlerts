@@ -28,6 +28,8 @@ public class SettingsMigratorTests
             CommandLineAlertCommand = "echo alert",
             CommandLineAlertCooldownSeconds = 60
         };
+        // Without chart slots or a GPU provider the v3 -> v4 step is deferred to the desktop app.
+        settings.ChartSlots.Add(new Models.ChartSlotConfig { SourceType = Models.ChartSlotSourceType.Off });
 
         Assert.True(SettingsMigrator.Migrate(settings));
         Assert.Equal(SettingsMigrator.CurrentVersion, settings.SettingsVersion);

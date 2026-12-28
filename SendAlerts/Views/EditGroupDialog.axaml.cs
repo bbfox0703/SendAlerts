@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Avalonia.Controls;
 using SendAlerts.Models;
 using SendAlerts.ViewModels;
@@ -19,11 +20,11 @@ public partial class EditGroupDialog : Window
     /// <summary>
     /// 編輯模式
     /// </summary>
-    public EditGroupDialog(AlertGroup? existingGroup)
+    public EditGroupDialog(AlertGroup? existingGroup, IEnumerable<string>? otherGroupNames = null)
     {
         InitializeComponent();
 
-        _viewModel = new EditGroupViewModel(existingGroup);
+        _viewModel = new EditGroupViewModel(existingGroup, otherGroupNames);
         DataContext = _viewModel;
 
         _viewModel.CloseRequested += () => Close(_viewModel.DialogResult);

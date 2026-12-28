@@ -51,12 +51,13 @@ public class AlertGroup
         var now = DateTime.Now;
         var message = customMessage ?? string.Empty;
 
+        // {message} goes last so placeholders inside the external text stay untouched
         return MessageTemplate
-            .Replace("{message}", message)
             .Replace("{timestamp}", now.ToString("yyyy-MM-dd HH:mm:ss"))
             .Replace("{group_name}", Name)
             .Replace("{date}", now.ToString("yyyy-MM-dd"))
-            .Replace("{time}", now.ToString("HH:mm:ss"));
+            .Replace("{time}", now.ToString("HH:mm:ss"))
+            .Replace("{message}", message);
     }
 
     /// <summary>
@@ -238,6 +239,21 @@ public class AlertGroup
     #endregion
 
     #region 輔助方法
+
+    /// <summary>
+    /// 建立獨立副本 (包含 ActionInstanceIds 清單)
+    /// </summary>
+    public AlertGroup Clone()
+    {
+        return new AlertGroup
+        {
+            Name = Name,
+            Description = Description,
+            IsEnabled = IsEnabled,
+            MessageTemplate = MessageTemplate,
+            ActionInstanceIds = new List<string>(ActionInstanceIds)
+        };
+    }
 
     /// <summary>
     /// 新增 Action 到群組

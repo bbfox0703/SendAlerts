@@ -4,18 +4,20 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using SendAlerts.Core.Interfaces;
+using SendAlerts.Interfaces;
 using Serilog;
 
 namespace SendAlerts.Services;
 
 /// <summary>
 /// T4-1/TA2-1: 命令列警報動作 - 警報觸發時執行本機命令
-/// 支援變數替換: {voltage}, {temperature}, {gpu_name}, {alert_type}
+/// 支援變數替換: {message}, {timestamp}
 /// </summary>
 public class CommandLineAlertAction : IAlertAction
 {
-    private readonly ISettingsService? _settingsService;
-    private DateTime _lastExecutionTime = DateTime.MinValue;
+    private static readonly TimeSpan OutputDrainTimeout = TimeSpan.FromSeconds(2);
+    private readonly IShellCommandProvider? _shellCommandProvider;
+    private readonly AlertCooldown _cooldown = new();
 
     // TA2-1: 新增介面成員
     public string InstanceId { get; set; } = "CommandLine_Default";
@@ -39,34 +41,16 @@ public class CommandLineAlertAction : IAlertAction
     public bool DebugMode { get; set; } = false;
 
     /// <summary>
-    /// 建構子 - 從設定服務載入 (舊版相容)
-    /// </summary>
-    public CommandLineAlertAction(ISettingsService settingsService)
-    {
-        _settingsService = settingsService;
-        LoadSettings();
-    }
-
-    /// <summary>
     /// 建構子 - 直接指定參數 (多實例支援)
     /// </summary>
-    public CommandLineAlertAction(string instanceId, string command, int cooldownSeconds = AppConstants.DefaultCooldownSeconds, bool debugMode = false)
+    public CommandLineAlertAction(string instanceId, string command, int cooldownSeconds = AppConstants.DefaultCooldownSeconds, bool debugMode = false, IShellCommandProvider? shellCommandProvider = null)
     {
+        _shellCommandProvider = shellCommandProvider;
         InstanceId = instanceId;
         Command = command;
         CooldownSeconds = cooldownSeconds;
         DebugMode = debugMode;
         IsEnabled = true;
-    }
-
-    private void LoadSettings()
-    {
-        if (_settingsService == null) return;
-        var settings = _settingsService.Load();
-        IsEnabled = settings.CommandLineAlertEnabled;
-        Command = settings.CommandLineAlertCommand;
-        CooldownSeconds = settings.CommandLineAlertCooldownSeconds;
-        DebugMode = settings.AlertActionsDebugMode;
     }
 
     /// <summary>
@@ -86,10 +70,9 @@ public class CommandLineAlertAction : IAlertAction
             return AlertActionExecuteResult.Skipped("動作已停用或命令為空");
 
         // 冷卻檢查
-        var elapsed = DateTime.Now - _lastExecutionTime;
-        if (elapsed.TotalSeconds < CooldownSeconds)
+        if (!_cooldown.TryEnter(CooldownSeconds, out var remaining, out var reservation))
         {
-            var msg = $"冷卻中，跳過執行 (剩餘 {CooldownSeconds - elapsed.TotalSeconds:F0} 秒)";
+            var msg = $"冷卻中，跳過執行 (剩餘 {remaining.TotalSeconds:F0} 秒)";
             Log.Debug("[CommandLineAlertAction] {Message}", msg);
             return AlertActionExecuteResult.Skipped(msg);
         }
@@ -98,32 +81,37 @@ public class CommandLineAlertAction : IAlertAction
         if (DebugMode)
         {
             Log.Information("[CommandLineAlertAction][DEBUG MODE] 將執行命令: {Command}", Command);
-            _lastExecutionTime = DateTime.Now;
             return AlertActionExecuteResult.Ok("[DEBUG] 模擬執行成功");
         }
 
+        var shell = _shellCommandProvider ?? ServiceLocator.ShellCommandProvider;
+        if (shell == null)
+        {
+            _cooldown.Release(reservation);
+            Log.Error("[CommandLineAlertAction] No shell command provider is registered, cannot run the command");
+            return AlertActionExecuteResult.Fail("此平台不支援執行命令 (未設定 Shell 提供者)");
+        }
+
+        var started = false;
         try
         {
-            _lastExecutionTime = DateTime.Now;
-
             // Sanitize external message before substituting into shell command
             var sanitizedMessage = SanitizeShellInput(message);
-            var finalCommand = Command.Replace("{message}", sanitizedMessage);
+            var finalCommand = Command
+                .Replace("{timestamp}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"))
+                .Replace("{message}", sanitizedMessage);
 
             Log.Information("[CommandLineAlertAction] Executing alert command: {Command}", finalCommand);
 
-            var processStartInfo = new ProcessStartInfo
-            {
-                FileName = GetShellExecutable(),
-                Arguments = GetShellArguments(finalCommand),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
+            var processStartInfo = shell.CreateStartInfo(finalCommand);
+            processStartInfo.UseShellExecute = false;
+            processStartInfo.CreateNoWindow = true;
+            processStartInfo.RedirectStandardOutput = true;
+            processStartInfo.RedirectStandardError = true;
 
             using var process = new Process { StartInfo = processStartInfo };
             process.Start();
+            started = true;
 
             // Read stdout/stderr concurrently with WaitForExit to avoid the 4KB OS pipe
             // buffer deadlock: a child that writes >4KB would block on write while we
@@ -142,12 +130,12 @@ public class CommandLineAlertAction : IAlertAction
                 Log.Warning("[CommandLineAlertAction] 命令執行逾時 (超過 {Seconds} 秒)", timeoutSec);
                 try { process.Kill(entireProcessTree: true); } catch { /* already exited */ }
                 // Drain reads after kill so handles are released.
-                try { await Task.WhenAll(stdoutTask, stderrTask); } catch { /* ignore */ }
+                await DrainOutputAsync(stdoutTask, stderrTask);
                 return AlertActionExecuteResult.Fail($"命令執行逾時 (超過 {timeoutSec} 秒)");
             }
 
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
+            await DrainOutputAsync(stdoutTask, stderrTask);
+            var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
 
             if (process.ExitCode == 0)
             {
@@ -163,22 +151,26 @@ public class CommandLineAlertAction : IAlertAction
         }
         catch (Exception ex)
         {
+            // Once started the command did run, so only a failed start gives the cooldown back
+            if (!started) _cooldown.Release(reservation);
             Log.Error(ex, "[CommandLineAlertAction] 命令執行發生例外");
             return AlertActionExecuteResult.Fail($"例外: {ex.Message}");
         }
     }
 
     /// <summary>
-    /// 將命令中的變數替換為實際值
+    /// 等待輸出讀取結束。命令啟動的背景程式會繼承輸出 pipe 並使其保持開啟，因此必須限時。
     /// </summary>
-    public string SubstituteVariables(string command, float power, float temperature, string gpuName, string alertType)
+    private static async Task DrainOutputAsync(Task stdoutTask, Task stderrTask)
     {
-        return command
-            .Replace("{power}", power.ToString("F1"))
-            .Replace("{temperature}", temperature.ToString("F1"))
-            .Replace("{gpu_name}", SanitizeShellInput(gpuName))
-            .Replace("{alert_type}", SanitizeShellInput(alertType))
-            .Replace("{timestamp}", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+        try
+        {
+            await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(OutputDrainTimeout);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug("[CommandLineAlertAction] Command output was not fully read: {Reason}", ex.Message);
+        }
     }
 
     /// <summary>
@@ -188,24 +180,22 @@ public class CommandLineAlertAction : IAlertAction
     {
         if (string.IsNullOrEmpty(input)) return input;
 
-        // Shell metacharacters that could enable command injection
-        var dangerous = new[] { '&', '|', ';', '$', '`', '>', '<', '(', ')', '{', '}', '\n', '\r' };
+        // Shell metacharacters that could enable command injection. Quotes would close a quoted
+        // argument in the template; PowerShell also treats typographic quotes as quotes, and
+        // fullwidth ones can be converted to ASCII by programs that use the ANSI code page.
+        const string dangerous = "&|;$`><(){}^\"'\u2018\u2019\u201A\u201B\u201C\u201D\u201E\u201F\uFF02\uFF07";
         var sanitized = new StringBuilder(input.Length);
         foreach (var c in input)
         {
-            if (Array.IndexOf(dangerous, c) < 0)
+            if (char.IsControl(c))
+                sanitized.Append(' ');
+            else if (c == '%')
+                sanitized.Append('\uFF05'); // cmd expands %VAR% even inside quotes; keep readings such as 95% readable
+            else if (!dangerous.Contains(c))
                 sanitized.Append(c);
         }
-        return sanitized.ToString();
-    }
 
-    private static string GetShellExecutable()
-    {
-        return OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/bash";
-    }
-
-    private static string GetShellArguments(string command)
-    {
-        return OperatingSystem.IsWindows() ? $"/c {command}" : $"-c \"{command}\"";
+        // A trailing backslash would escape the template's closing quote
+        return sanitized.ToString().TrimEnd('\\');
     }
 }

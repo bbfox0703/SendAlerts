@@ -23,6 +23,8 @@ public static class AlertActionFactory
             return null;
         }
 
+        config = UpgradeDiscordUrlToHttps(config);
+
         // 先驗證設定
         var validation = config.Validate();
         if (!validation.IsValid)
@@ -118,7 +120,8 @@ public static class AlertActionFactory
             config.CooldownSeconds,
             config.DebugMode)
         {
-            IsEnabled = config.IsEnabled
+            IsEnabled = config.IsEnabled,
+            AllowMentions = config.DiscordAllowMentions
         };
 
         Log.Debug("[AlertActionFactory] 建立 Discord 動作: {InstanceId}", config.InstanceId);
@@ -158,6 +161,24 @@ public static class AlertActionFactory
     #endregion
 
     #region 輔助方法
+
+    /// <summary>
+    /// Earlier versions accepted http:// webhook URLs. Upgrade them so saved actions keep working.
+    /// </summary>
+    private static AlertActionConfig UpgradeDiscordUrlToHttps(AlertActionConfig config)
+    {
+        if (config.ActionType != AlertActionType.Discord ||
+            !Uri.TryCreate(config.DiscordWebhookUrl, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttp)
+        {
+            return config;
+        }
+
+        Log.Information("[AlertActionFactory] Upgrading Discord webhook URL from http to https: {InstanceId}", config.InstanceId);
+        var upgraded = config.ShallowCopy();
+        upgraded.DiscordWebhookUrl = new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = -1 }.Uri.AbsoluteUri;
+        return upgraded;
+    }
 
     private static IAlertAction? HandleUnsupportedType(AlertActionType actionType)
     {

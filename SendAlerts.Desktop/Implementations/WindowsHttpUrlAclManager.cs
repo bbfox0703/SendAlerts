@@ -16,15 +16,20 @@ public class WindowsHttpUrlAclManager : IHttpUrlAclManager
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "netsh",
-                Arguments = $"http add urlacl url=http://+:{port}/ user=Everyone",
+                // WD = Everyone; the account name itself is localized on non-English Windows
+                Arguments = $"http add urlacl url=http://+:{port}/ sddl=D:(A;;GX;;;WD)",
                 Verb = "runas",
                 UseShellExecute = true,
                 CreateNoWindow = true,
                 WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden
             };
-            var process = System.Diagnostics.Process.Start(psi);
+            using var process = System.Diagnostics.Process.Start(psi);
             if (process == null) return false;
-            process.WaitForExit(10000);
+            if (!process.WaitForExit(10000))
+            {
+                Log.Warning("[HttpUrlAclManager] netsh timed out for port {Port}", port);
+                return false;
+            }
             var success = process.ExitCode == 0;
             if (success)
                 Log.Information("[HttpUrlAclManager] URL ACL registered successfully for port {Port}", port);

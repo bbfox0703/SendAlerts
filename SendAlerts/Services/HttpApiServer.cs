@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -38,7 +39,9 @@ public class HttpApiServer : IDisposable
     // Rate limiting: max requests per IP within the sliding window
     private const int RateLimitMaxRequests = 30;
     private static readonly TimeSpan RateLimitWindow = TimeSpan.FromMinutes(1);
+    private const int RateLimitSweepThreshold = 1000;
     private readonly ConcurrentDictionary<string, List<DateTime>> _requestLog = new();
+    private long _lastRateLimitSweep = Environment.TickCount64;
 
     /// <summary>
     /// 伺服器是否正在運行
@@ -77,33 +80,8 @@ public class HttpApiServer : IDisposable
 
         try
         {
-            _listener = new HttpListener();
-            _listener.Prefixes.Add($"http://+:{_port}/");
-
+            _listener = StartListenerWithFallback();
             _cts = new CancellationTokenSource();
-
-            try
-            {
-                _listener.Start();
-            }
-            catch (HttpListenerException ex) when (ex.ErrorCode == 5)
-            {
-                // Access Denied — 嘗試自動註冊 URL ACL
-                Log.Warning("[HttpApiServer] Access denied on http://+:{Port}/, attempting to register URL ACL...", _port);
-                if (_urlAclManager != null && _urlAclManager.TryRegisterUrlAcl(_port))
-                {
-                    _listener.Start();
-                }
-                else
-                {
-                    // Fallback: 僅綁定 localhost（無法接受遠端連線）
-                    Log.Warning("[HttpApiServer] URL ACL registration failed, falling back to localhost only");
-                    _listener.Close();
-                    _listener = new HttpListener();
-                    _listener.Prefixes.Add($"http://localhost:{_port}/");
-                    _listener.Start();
-                }
-            }
 
             IsRunning = true;
             _listenerTask = Task.Run(() => ListenAsync(_cts.Token));
@@ -119,6 +97,62 @@ public class HttpApiServer : IDisposable
     }
 
     /// <summary>
+    /// 綁定所有介面；權限不足時嘗試註冊 URL ACL，仍失敗則僅綁定 localhost
+    /// </summary>
+    private HttpListener StartListenerWithFallback()
+    {
+        var publicPrefix = $"http://+:{_port}/";
+
+        try
+        {
+            return StartListener(publicPrefix);
+        }
+        catch (HttpListenerException ex) when (ex.ErrorCode == 5)
+        {
+            // Access Denied — 嘗試自動註冊 URL ACL
+            Log.Warning("[HttpApiServer] Access denied on http://+:{Port}/, attempting to register URL ACL...", _port);
+        }
+
+        if (_urlAclManager != null && _urlAclManager.TryRegisterUrlAcl(_port))
+        {
+            try
+            {
+                return StartListener(publicPrefix);
+            }
+            catch (HttpListenerException ex)
+            {
+                Log.Warning(ex, "[HttpApiServer] Still cannot bind after URL ACL registration, falling back to localhost only");
+            }
+        }
+        else
+        {
+            Log.Warning("[HttpApiServer] URL ACL registration failed, falling back to localhost only");
+        }
+
+        // Fallback: 僅綁定 localhost（無法接受遠端連線）
+        return StartListener($"http://localhost:{_port}/");
+    }
+
+    /// <summary>
+    /// Create and start a listener. A failed Start() closes the instance for good, so every attempt needs a new one.
+    /// </summary>
+    private static HttpListener StartListener(string prefix)
+    {
+        var listener = new HttpListener();
+        try
+        {
+            listener.Prefixes.Add(prefix);
+            listener.Start();
+            return listener;
+        }
+        catch
+        {
+            listener.Close();
+            throw;
+        }
+    }
+
+    /// <summary>
     /// 停止 HTTP 伺服器
     /// </summary>
     public void Stop()
@@ -128,10 +162,9 @@ public class HttpApiServer : IDisposable
         try
         {
             _cts?.Cancel();
-            _listener?.Stop();
 
-            // Wait briefly for the accept loop and any in-flight handlers to finish so
-            // handlers don't try to write to a closed response after Stop() returns.
+            // Wait briefly for the accept loop and any in-flight handlers before stopping the
+            // listener: Stop() closes the request queue, after which handlers cannot reply.
             try
             {
                 _listenerTask?.Wait(StopDrainTimeout);
@@ -146,6 +179,7 @@ public class HttpApiServer : IDisposable
                 // Handler exceptions are already logged inside ProcessRequestAsync; ignore here.
             }
 
+            _listener?.Stop();
             _listener?.Close();
             IsRunning = false;
             Log.Information("[HttpApiServer] Stopped");
@@ -163,15 +197,19 @@ public class HttpApiServer : IDisposable
     {
         while (!ct.IsCancellationRequested && _listener?.IsListening == true)
         {
+            Task<HttpListenerContext>? contextTask = null;
             try
             {
-                var context = await _listener.GetContextAsync().WaitAsync(ct);
+                contextTask = _listener.GetContextAsync();
+                var context = await contextTask.WaitAsync(ct);
                 var handler = Task.Run(() => ProcessRequestAsync(context), CancellationToken.None);
                 _inflight.TryAdd(handler, 0);
                 _ = handler.ContinueWith(t => _inflight.TryRemove(t, out _), TaskScheduler.Default);
             }
             catch (OperationCanceledException)
             {
+                // The pending accept outlives this loop until the listener closes
+                _ = contextTask?.ContinueWith(DiscardPendingAccept, TaskScheduler.Default);
                 break;
             }
             catch (HttpListenerException ex) when (ex.ErrorCode == 995)
@@ -184,6 +222,20 @@ public class HttpApiServer : IDisposable
                 Log.Error(ex, "[HttpApiServer] Error accepting request");
             }
         }
+    }
+
+    /// <summary>
+    /// Observe the abandoned accept's exception, or drop a request that arrived during shutdown
+    /// </summary>
+    private static void DiscardPendingAccept(Task<HttpListenerContext> acceptTask)
+    {
+        if (!acceptTask.IsCompletedSuccessfully)
+        {
+            _ = acceptTask.Exception;
+            return;
+        }
+
+        try { acceptTask.Result.Response.Abort(); } catch { /* listener already closed */ }
     }
 
     /// <summary>
@@ -251,15 +303,31 @@ public class HttpApiServer : IDisposable
         catch (Exception ex)
         {
             Log.Error(ex, "[HttpApiServer] Error processing request");
-            await SendJsonResponseAsync(response, HttpStatusCode.InternalServerError, new
+            try
             {
-                error = "Internal Server Error",
-                message = ex.Message
-            });
+                await SendJsonResponseAsync(response, HttpStatusCode.InternalServerError, new
+                {
+                    error = "Internal Server Error",
+                    message = ex.Message
+                });
+            }
+            catch (Exception sendEx)
+            {
+                // Headers already sent or client disconnected
+                Log.Debug(sendEx, "[HttpApiServer] Could not send error response");
+            }
         }
         finally
         {
-            response.Close();
+            try
+            {
+                response.Close();
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "[HttpApiServer] Could not close response, aborting connection");
+                try { response.Abort(); } catch { /* connection already gone */ }
+            }
         }
     }
 
@@ -269,8 +337,12 @@ public class HttpApiServer : IDisposable
     private bool ValidateApiKey(HttpListenerRequest request, out string? providedKey)
     {
         providedKey = request.Headers[ApiKeyHeader];
-        return !string.IsNullOrEmpty(providedKey) &&
-               string.Equals(providedKey, _apiKey, StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(providedKey)) return false;
+
+        // Constant-time comparison; hashing first also hides the key length
+        return CryptographicOperations.FixedTimeEquals(
+            SHA256.HashData(Encoding.UTF8.GetBytes(providedKey)),
+            SHA256.HashData(Encoding.UTF8.GetBytes(_apiKey)));
     }
 
     /// <summary>
@@ -280,6 +352,8 @@ public class HttpApiServer : IDisposable
     {
         var now = DateTime.UtcNow;
         var cutoff = now - RateLimitWindow;
+
+        SweepRateLimitLog(cutoff);
 
         var timestamps = _requestLog.GetOrAdd(remoteIp, _ => new List<DateTime>());
         lock (timestamps)
@@ -293,6 +367,55 @@ public class HttpApiServer : IDisposable
             timestamps.Add(now);
             return true;
         }
+    }
+
+    /// <summary>
+    /// Drop addresses with no recent requests. Runs at most once per window so a flood does not trigger constant scans.
+    /// </summary>
+    private void SweepRateLimitLog(DateTime cutoff)
+    {
+        if (_requestLog.Count <= RateLimitSweepThreshold) return;
+
+        var tick = Environment.TickCount64;
+        var lastSweep = Interlocked.Read(ref _lastRateLimitSweep);
+        if (tick - lastSweep < RateLimitWindow.TotalMilliseconds ||
+            Interlocked.CompareExchange(ref _lastRateLimitSweep, tick, lastSweep) != lastSweep)
+        {
+            return;
+        }
+
+        foreach (var entry in _requestLog)
+        {
+            bool isStale;
+            lock (entry.Value)
+            {
+                isStale = entry.Value.Count == 0 || entry.Value[^1] < cutoff;
+            }
+
+            if (isStale) _requestLog.TryRemove(entry);
+        }
+    }
+
+    /// <summary>
+    /// Read the whole request body. Returns null when it exceeds MaxRequestBodySize.
+    /// </summary>
+    private static async Task<string?> ReadBodyAsync(HttpListenerRequest request)
+    {
+        if (request.ContentLength64 > MaxRequestBodySize) return null;
+
+        // ContentLength64 is -1 for chunked bodies, so the size is also checked while reading
+        using var body = new MemoryStream((int)Math.Max(0, request.ContentLength64));
+        var buffer = new byte[16 * 1024];
+        int bytesRead;
+        while ((bytesRead = await request.InputStream.ReadAsync(buffer)) > 0)
+        {
+            if (body.Length + bytesRead > MaxRequestBodySize) return null;
+            body.Write(buffer, 0, bytesRead);
+        }
+
+        body.Position = 0;
+        using var reader = new StreamReader(body, request.ContentEncoding);
+        return reader.ReadToEnd();
     }
 
     /// <summary>
@@ -316,30 +439,21 @@ public class HttpApiServer : IDisposable
             return;
         }
 
-        // 檢查 Content-Length 防止 DoS
-        if (request.ContentLength64 > MaxRequestBodySize)
+        // 讀取 Body（限制大小，防止 DoS）
+        var body = await ReadBodyAsync(request);
+        if (body == null)
         {
-            Log.Warning("[HttpApiServer] Request body too large from {IP}: {Size} bytes (max: {Max})",
-                remoteIp, request.ContentLength64, MaxRequestBodySize);
+            Log.Warning("[HttpApiServer] Request body too large from {IP} (max: {Max} bytes)",
+                remoteIp, MaxRequestBodySize);
             await SendJsonResponseAsync(response, HttpStatusCode.RequestEntityTooLarge, new
             {
                 error = "Payload Too Large",
                 message = $"Request body exceeds maximum size of {MaxRequestBodySize} bytes",
                 maxSize = MaxRequestBodySize,
-                receivedSize = request.ContentLength64
+                receivedSize = request.ContentLength64 >= 0 ? request.ContentLength64 : (long?)null // unknown for chunked bodies
             });
             RaiseRequestProcessed(remoteIp, "send", false, "Payload too large");
             return;
-        }
-
-        // 讀取 Body（限制大小）
-        string body;
-        using (var reader = new StreamReader(request.InputStream, request.ContentEncoding))
-        {
-            // 額外防護：使用 char buffer 限制讀取
-            var buffer = new char[MaxRequestBodySize];
-            var charsRead = await reader.ReadAsync(buffer, 0, (int)MaxRequestBodySize);
-            body = new string(buffer, 0, charsRead);
         }
 
         // 解析 JSON
@@ -374,10 +488,11 @@ public class HttpApiServer : IDisposable
         }
 
         // 執行警報
+        var message = sendRequest.Message ?? sendRequest.CustomMessage;
         Log.Information("[HttpApiServer] Sending alert: Group={Group}, Message={Message}, From={IP}",
-            sendRequest.GroupName, sendRequest.Message ?? "(none)", remoteIp);
+            sendRequest.GroupName, message ?? "(none)", remoteIp);
 
-        var result = await _alertService.ExecuteGroupAsync(sendRequest.GroupName, sendRequest.Message);
+        var result = await _alertService.ExecuteGroupAsync(sendRequest.GroupName, message);
 
         if (result.Success)
         {
@@ -386,7 +501,12 @@ public class HttpApiServer : IDisposable
                 success = true,
                 groupName = sendRequest.GroupName,
                 executedActions = result.ExecutedActions.Count,
-                message = "Alert sent successfully"
+                skippedActions = result.SkippedActions,
+                message = result.ExecutedActions.Count > 0
+                    ? "Alert sent successfully"
+                    : result.SkippedActions.Count > 0
+                        ? "Alert not sent: all actions were skipped (cooldown)"
+                        : "Alert not sent: the group has no enabled actions"
             });
             RaiseRequestProcessed(remoteIp, "send", true, sendRequest.GroupName);
         }
@@ -486,6 +606,9 @@ public class HttpApiSendRequest
 {
     public string GroupName { get; set; } = string.Empty;
     public string? Message { get; set; }
+
+    /// <summary>Alias for Message (same field name as the Named Pipe format)</summary>
+    public string? CustomMessage { get; set; }
 }
 
 /// <summary>

@@ -73,17 +73,6 @@ public class AlertService
     }
 
     /// <summary>
-    /// 批次註冊警報動作
-    /// </summary>
-    public void RegisterActions(IEnumerable<AlertActionConfig> configs)
-    {
-        foreach (var config in configs)
-        {
-            RegisterAction(config);
-        }
-    }
-
-    /// <summary>
     /// 取消註冊警報動作
     /// </summary>
     public bool UnregisterAction(string instanceId)
@@ -158,7 +147,8 @@ public class AlertService
                 Log.Warning("[AlertService] Group 已存在，將覆蓋: {Name}", group.Name);
             }
 
-            _groups[group.Name] = group;
+            // Store a copy so unsaved edits in the UI cannot change the live group
+            _groups[group.Name] = group.Clone();
             Log.Information("[AlertService] 註冊 Group: {Name} ({ActionCount} actions)",
                 group.Name, group.ActionCount);
         }
@@ -246,11 +236,27 @@ public class AlertService
     {
         var result = new AlertExecutionResult { GroupName = groupName };
 
-        // 1. 查找群組
+        // 1. 查找群組，並在同一個 lock 內取得其 Actions，避免與設定重新載入交錯
         AlertGroup? group;
+        var actionsToExecute = new List<IAlertAction>();
         lock (_lock)
         {
-            _groups.TryGetValue(groupName, out group);
+            if (_groups.TryGetValue(groupName, out group) && group.IsEnabled)
+            {
+                foreach (var actionId in group.ActionInstanceIds)
+                {
+                    if (_actions.TryGetValue(actionId, out var action))
+                    {
+                        actionsToExecute.Add(action);
+                    }
+                    else
+                    {
+                        Log.Warning("[AlertService] Action not found: {ActionId} (Group: {GroupName})",
+                            actionId, groupName);
+                        result.MissingActions.Add(actionId);
+                    }
+                }
+            }
         }
 
         if (group == null)
@@ -278,55 +284,42 @@ public class AlertService
         Log.Information("[AlertService] 執行群組警報: {GroupName} | 訊息: {Message}",
             groupName, formattedMessage);
 
-        // 4. 取得並執行所有 Actions
-        var actionsToExecute = new List<IAlertAction>();
-        lock (_lock)
-        {
-            foreach (var actionId in group.ActionInstanceIds)
-            {
-                if (_actions.TryGetValue(actionId, out var action))
-                {
-                    actionsToExecute.Add(action);
-                }
-                else
-                {
-                    Log.Warning("[AlertService] 找不到 Action: {ActionId} (Group: {GroupName})",
-                        actionId, groupName);
-                    result.MissingActions.Add(actionId);
-                }
-            }
-        }
-
-        // 5. 並行執行所有 Actions
+        // 4. 並行執行所有 Actions
         var executionTasks = actionsToExecute
             .Where(a => a.IsEnabled)
             .Select(async action =>
             {
                 try
                 {
-                    var actionResult = await action.ExecuteAsync(formattedMessage);
-                    if (actionResult.Success)
-                    {
-                        result.ExecutedActions.Add(action.InstanceId);
-                        result.ActionResults[action.InstanceId] = actionResult;
-                        Log.Debug("[AlertService] Action 執行成功: {InstanceId} - {Message}", action.InstanceId, actionResult.Message);
-                    }
-                    else
-                    {
-                        result.FailedActions.Add(action.InstanceId);
-                        result.ActionResults[action.InstanceId] = actionResult;
-                        Log.Warning("[AlertService] Action 執行失敗: {InstanceId} - {Message}", action.InstanceId, actionResult.Message);
-                    }
+                    return (action.InstanceId, Result: await action.ExecuteAsync(formattedMessage));
                 }
                 catch (Exception ex)
                 {
-                    result.FailedActions.Add(action.InstanceId);
-                    result.ActionResults[action.InstanceId] = AlertActionExecuteResult.Fail($"例外: {ex.Message}");
                     Log.Error(ex, "[AlertService] Action 執行失敗: {InstanceId}", action.InstanceId);
+                    return (action.InstanceId, Result: AlertActionExecuteResult.Fail($"例外: {ex.Message}"));
                 }
             });
 
-        await Task.WhenAll(executionTasks);
+        // 5. 彙整結果 (依序處理，result 的集合不是 thread-safe)
+        foreach (var (instanceId, actionResult) in await Task.WhenAll(executionTasks))
+        {
+            result.ActionResults[instanceId] = actionResult;
+            if (!actionResult.Success)
+            {
+                result.FailedActions.Add(instanceId);
+                Log.Warning("[AlertService] Action failed: {InstanceId} - {Message}", instanceId, actionResult.Message);
+            }
+            else if (actionResult.WasSkipped)
+            {
+                result.SkippedActions.Add(instanceId);
+                Log.Debug("[AlertService] Action skipped: {InstanceId} - {Message}", instanceId, actionResult.Message);
+            }
+            else
+            {
+                result.ExecutedActions.Add(instanceId);
+                Log.Debug("[AlertService] Action succeeded: {InstanceId} - {Message}", instanceId, actionResult.Message);
+            }
+        }
 
         // 6. 設定結果
         result.Success = result.FailedActions.Count == 0 && result.MissingActions.Count == 0;
@@ -416,12 +409,21 @@ public class AlertService
     /// </summary>
     public void LoadFromSettings(IEnumerable<AlertActionConfig> actionConfigs, IEnumerable<AlertGroup> groups)
     {
-        Clear();
-        RegisterActions(actionConfigs);
-        RegisterGroups(groups);
+        var actions = AlertActionFactory.CreateMany(actionConfigs.ToArray());
 
-        Log.Information("[AlertService] 設定載入完成: {ActionCount} Actions, {GroupCount} Groups",
-            ActionCount, GroupCount);
+        // Swap everything under one lock so an alert arriving during a reload never sees a partial setup
+        lock (_lock)
+        {
+            Clear();
+            foreach (var action in actions)
+            {
+                RegisterAction(action);
+            }
+            RegisterGroups(groups);
+
+            Log.Information("[AlertService] Settings loaded: {ActionCount} Actions, {GroupCount} Groups",
+                ActionCount, GroupCount);
+        }
     }
 
     /// <summary>
@@ -465,6 +467,9 @@ public class AlertExecutionResult
 
     /// <summary>成功執行的 Action ID 清單</summary>
     public List<string> ExecutedActions { get; } = new();
+
+    /// <summary>略過未執行 (例如冷卻中) 的 Action ID 清單</summary>
+    public List<string> SkippedActions { get; } = new();
 
     /// <summary>執行失敗的 Action ID 清單</summary>
     public List<string> FailedActions { get; } = new();

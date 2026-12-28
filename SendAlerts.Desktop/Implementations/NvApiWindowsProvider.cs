@@ -16,6 +16,7 @@ public class NvApiWindowsProvider : IGpuProvider
     private const string NvmlDll = "nvml.dll";
 
     private bool _isInitialized;
+    private bool _nvApiLoaded;
     private IntPtr _gpuHandle;
     private string _gpuName = "Unknown";
     private float _powerLimit;
@@ -32,6 +33,7 @@ public class NvApiWindowsProvider : IGpuProvider
     private const uint NvAPI_Unload_ID = 0xD22BDD7E;
     private const uint NvAPI_EnumPhysicalGPUs_ID = 0xE5AC921F;
     private const uint NvAPI_GPU_GetFullName_ID = 0xCEEE8E9F;
+    private const uint NvAPI_GPU_GetBusId_ID = 0x1BE0B8E5;
     private const uint NvAPI_GPU_GetThermalSettings_ID = 0xE3640A56;
     private const uint NvAPI_GPU_GetDynamicPstatesInfoEx_ID = 0x60DED2ED;
 
@@ -86,23 +88,35 @@ public class NvApiWindowsProvider : IGpuProvider
 
     // --- P/Invoke 宣告 ---
 
+    // System32 only: the default search would also try the working directory and PATH
     [DllImport(NvApiDll, EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern IntPtr NvAPI_QueryInterface(uint interfaceId);
 
     // --- NVML P/Invoke ---
     [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlInit_v2();
 
     [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlShutdown();
 
     [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
 
     [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int nvmlDeviceGetHandleByPciBusId_v2(
+        [MarshalAs(UnmanagedType.LPStr)] string pciBusId, out IntPtr device);
+
+    [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint power);
 
     [DllImport(NvmlDll, CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetPowerManagementLimit(IntPtr device, out uint limit);
 
     // 委派定義
@@ -123,6 +137,11 @@ public class NvApiWindowsProvider : IGpuProvider
         StringBuilder szName);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvAPI_GPU_GetBusIdDelegate(
+        IntPtr hPhysicalGpu,
+        out uint busId);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvAPI_GPU_GetThermalSettingsDelegate(
         IntPtr hPhysicalGpu,
         int sensorIndex,
@@ -138,6 +157,7 @@ public class NvApiWindowsProvider : IGpuProvider
     private NvAPI_UnloadDelegate? _nvApiUnload;
     private NvAPI_EnumPhysicalGPUsDelegate? _nvApiEnumPhysicalGPUs;
     private NvAPI_GPU_GetFullNameDelegate? _nvApiGetFullName;
+    private NvAPI_GPU_GetBusIdDelegate? _nvApiGetBusId;
     private NvAPI_GPU_GetThermalSettingsDelegate? _nvApiGetThermalSettings;
     private NvAPI_GPU_GetDynamicPstatesInfoExDelegate? _nvApiGetDynamicPstatesInfoEx;
 
@@ -177,6 +197,8 @@ public class NvApiWindowsProvider : IGpuProvider
                 Log.Error("[NvAPI] NvAPI_Initialize 失敗，錯誤碼: {ErrorCode}", result);
                 return;
             }
+
+            _nvApiLoaded = true;
 
             // 列舉 GPU
             var gpuHandles = new IntPtr[NVAPI_MAX_PHYSICAL_GPUS];
@@ -223,6 +245,7 @@ public class NvApiWindowsProvider : IGpuProvider
             var ptrUnload = NvAPI_QueryInterface(NvAPI_Unload_ID);
             var ptrEnumGPUs = NvAPI_QueryInterface(NvAPI_EnumPhysicalGPUs_ID);
             var ptrGetFullName = NvAPI_QueryInterface(NvAPI_GPU_GetFullName_ID);
+            var ptrGetBusId = NvAPI_QueryInterface(NvAPI_GPU_GetBusId_ID);
             var ptrGetThermal = NvAPI_QueryInterface(NvAPI_GPU_GetThermalSettings_ID);
             var ptrGetDynamicPstates = NvAPI_QueryInterface(NvAPI_GPU_GetDynamicPstatesInfoEx_ID);
 
@@ -239,6 +262,9 @@ public class NvApiWindowsProvider : IGpuProvider
             _nvApiEnumPhysicalGPUs = Marshal.GetDelegateForFunctionPointer<NvAPI_EnumPhysicalGPUsDelegate>(ptrEnumGPUs);
             _nvApiGetFullName = ptrGetFullName != IntPtr.Zero
                 ? Marshal.GetDelegateForFunctionPointer<NvAPI_GPU_GetFullNameDelegate>(ptrGetFullName)
+                : null;
+            _nvApiGetBusId = ptrGetBusId != IntPtr.Zero
+                ? Marshal.GetDelegateForFunctionPointer<NvAPI_GPU_GetBusIdDelegate>(ptrGetBusId)
                 : null;
             _nvApiGetThermalSettings = ptrGetThermal != IntPtr.Zero
                 ? Marshal.GetDelegateForFunctionPointer<NvAPI_GPU_GetThermalSettingsDelegate>(ptrGetThermal)
@@ -258,20 +284,21 @@ public class NvApiWindowsProvider : IGpuProvider
 
     private void InitializeNvml()
     {
+        var nvmlStarted = false;
         try
         {
             if (nvmlInit_v2() == 0)
             {
-                if (nvmlDeviceGetHandleByIndex_v2(0, out _nvmlDeviceHandle) == 0)
+                nvmlStarted = true;
+                if (TryGetNvmlDevice(out _nvmlDeviceHandle))
                 {
-                    _nvmlInitialized = true;
-
                     // 取得功耗限制
                     if (nvmlDeviceGetPowerManagementLimit(_nvmlDeviceHandle, out uint limitMw) == 0)
                     {
                         _powerLimit = limitMw / 1000.0f;
                     }
 
+                    _nvmlInitialized = true;
                     Log.Information("[NvAPI] NVML 初始化成功");
                 }
             }
@@ -284,6 +311,37 @@ public class NvApiWindowsProvider : IGpuProvider
         {
             Log.Warning(ex, "[NvAPI] NVML 初始化失敗");
         }
+        finally
+        {
+            if (nvmlStarted && !_nvmlInitialized)
+            {
+                nvmlShutdown();
+            }
+        }
+    }
+
+    /// <summary>
+    /// 取得與 NvAPI 所選 GPU 相同的 NVML 裝置。
+    /// 兩者的列舉順序不保證一致，因此以 PCI bus ID 對應。
+    /// </summary>
+    private bool TryGetNvmlDevice(out IntPtr device)
+    {
+        try
+        {
+            if (_nvApiGetBusId != null &&
+                _nvApiGetBusId(_gpuHandle, out uint busId) == NVAPI_OK &&
+                nvmlDeviceGetHandleByPciBusId_v2($"0000:{busId:X2}:00.0", out device) == 0)
+            {
+                return true;
+            }
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            Log.Debug(ex, "[NvAPI] NVML has no PCI bus ID lookup");
+        }
+
+        Log.Warning("[NvAPI] Could not match the NVML device by PCI bus ID, using NVML index 0");
+        return nvmlDeviceGetHandleByIndex_v2(0, out device) == 0;
     }
 
     public void RefreshPowerLimit()
@@ -306,7 +364,7 @@ public class NvApiWindowsProvider : IGpuProvider
     public GpuReading GetCurrentReading()
     {
         if (!_isInitialized)
-            return new GpuReading(0, 0, 0, DateTime.Now);
+            return new GpuReading(float.NaN, float.NaN, float.NaN, DateTime.Now);
 
         float gpuUtilization = GetGpuUtilization();
         float temperature = GetTemperature();
@@ -315,10 +373,11 @@ public class NvApiWindowsProvider : IGpuProvider
         return new GpuReading(gpuUtilization, temperature, powerUsage, DateTime.Now);
     }
 
+    // 讀取失敗時各方法回傳 NaN，UI 以「無資料」顯示
     private float GetGpuUtilization()
     {
         if (_nvApiGetDynamicPstatesInfoEx == null)
-            return 0;
+            return float.NaN;
 
         try
         {
@@ -343,13 +402,13 @@ public class NvApiWindowsProvider : IGpuProvider
             Log.Warning(ex, "[NvAPI] 讀取 GPU 使用率失敗");
         }
 
-        return 0;
+        return float.NaN;
     }
 
     private float GetTemperature()
     {
         if (_nvApiGetThermalSettings == null)
-            return 0;
+            return float.NaN;
 
         try
         {
@@ -397,13 +456,13 @@ public class NvApiWindowsProvider : IGpuProvider
             Log.Warning(ex, "[NvAPI] 讀取溫度失敗");
         }
 
-        return 0;
+        return float.NaN;
     }
 
     private float GetPowerUsage()
     {
         if (!_nvmlInitialized)
-            return 0;
+            return float.NaN;
 
         try
         {
@@ -417,7 +476,7 @@ public class NvApiWindowsProvider : IGpuProvider
             Log.Debug(ex, "[NvAPI] NVML 功耗讀取失敗");
         }
 
-        return 0;
+        return float.NaN;
     }
 
     public void Dispose()
@@ -437,7 +496,7 @@ public class NvApiWindowsProvider : IGpuProvider
         }
 
         // 關閉 NvAPI
-        if (_isInitialized && _nvApiUnload != null)
+        if (_nvApiLoaded && _nvApiUnload != null)
         {
             try
             {
@@ -449,6 +508,7 @@ public class NvApiWindowsProvider : IGpuProvider
                 Log.Warning(ex, "[NvAPI] 卸載時發生錯誤");
             }
         }
+        _nvApiLoaded = false;
         _isInitialized = false;
     }
 }

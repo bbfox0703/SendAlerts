@@ -159,6 +159,26 @@ public partial class AlertActionsViewModel : ViewModelBase
 
         if (updatedConfig != null)
         {
+            if (_settings.AlertActions.Any(a => !ReferenceEquals(a, existingConfig) &&
+                    a.InstanceId.Equals(updatedConfig.InstanceId, StringComparison.OrdinalIgnoreCase)))
+            {
+                StatusMessage = _loc.GetString("Msg_DuplicateId", updatedConfig.InstanceId);
+                return;
+            }
+
+            // Keep group references pointing at the renamed action
+            var oldId = existingConfig.InstanceId;
+            if (!string.Equals(oldId, updatedConfig.InstanceId, StringComparison.Ordinal))
+            {
+                foreach (var group in _settings.AlertGroups)
+                {
+                    group.ActionInstanceIds = group.ActionInstanceIds
+                        .Select(id => string.Equals(id, oldId, StringComparison.OrdinalIgnoreCase) ? updatedConfig.InstanceId : id)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+            }
+
             // 更新設定
             var index = _settings.AlertActions.IndexOf(existingConfig);
             if (index >= 0)
@@ -192,7 +212,7 @@ public partial class AlertActionsViewModel : ViewModelBase
 
         // TB1-4: 檢查是否被 Group 引用
         var referencingGroups = _settings.AlertGroups
-            .Where(g => g.ActionInstanceIds.Contains(instanceId))
+            .Where(g => g.ContainsAction(instanceId))
             .Select(g => g.Name)
             .ToList();
 
@@ -222,16 +242,19 @@ public partial class AlertActionsViewModel : ViewModelBase
     {
         if (SelectedAction == null || _settings == null) return;
 
+        // The selection can change or be cleared while the test is running
+        var instanceId = SelectedAction.InstanceId;
+
         // 從設定中找到對應的 config
-        var config = _settings.AlertActions.FirstOrDefault(a => a.InstanceId == SelectedAction.InstanceId);
+        var config = _settings.AlertActions.FirstOrDefault(a => a.InstanceId == instanceId);
         if (config == null)
         {
-            StatusMessage = _loc.GetString("Msg_ConfigNotFound", SelectedAction.InstanceId);
+            StatusMessage = _loc.GetString("Msg_ConfigNotFound", instanceId);
             return;
         }
 
         IsTesting = true;
-        StatusMessage = _loc.GetString("Msg_Testing", SelectedAction.InstanceId);
+        StatusMessage = _loc.GetString("Msg_Testing", instanceId);
 
         try
         {
@@ -239,20 +262,20 @@ public partial class AlertActionsViewModel : ViewModelBase
             var action = AlertActionFactory.Create(config);
             if (action == null)
             {
-                StatusMessage = _loc.GetString("Msg_CannotCreateAction", SelectedAction.InstanceId);
+                StatusMessage = _loc.GetString("Msg_CannotCreateAction", instanceId);
                 return;
             }
 
-            Log.Information("[AlertActionsViewModel] 測試 Action: {InstanceId}", SelectedAction.InstanceId);
+            Log.Information("[AlertActionsViewModel] 測試 Action: {InstanceId}", instanceId);
             var result = await action.ExecuteAsync($"{_loc["Msg_ActionTestMessage"]} - {DateTime.Now:HH:mm:ss}");
             StatusMessage = result.Success
-                ? _loc.GetString("Msg_ActionSent", SelectedAction.InstanceId, result.Message)
-                : _loc.GetString("Msg_ActionSendFailed", SelectedAction.InstanceId, result.Message);
+                ? _loc.GetString("Msg_ActionSent", instanceId, result.Message)
+                : _loc.GetString("Msg_ActionSendFailed", instanceId, result.Message);
         }
         catch (Exception ex)
         {
             StatusMessage = _loc.GetString("Msg_TestError", ex.Message);
-            Log.Error(ex, "[AlertActionsViewModel] Test action failed: {InstanceId}", SelectedAction.InstanceId);
+            Log.Error(ex, "[AlertActionsViewModel] Test action failed: {InstanceId}", instanceId);
         }
         finally
         {
@@ -288,6 +311,8 @@ public partial class AlertActionsViewModel : ViewModelBase
 
         try
         {
+            // Actions and groups are ignored at startup unless this mode is on
+            _settings.UseAlertCenterMode = true;
             _settingsService.Save(_settings);
 
             // 重新載入 AlertService
@@ -356,13 +381,16 @@ public partial class AlertActionConfigItem : ObservableObject
         {
             AlertActionType.CommandLine => TruncateCommand(_config.Command ?? ""),
             AlertActionType.Telegram => $"Chat: {_config.TelegramChatId}",
-            AlertActionType.Discord => TruncateUrl(_config.DiscordWebhookUrl ?? ""),
+            AlertActionType.Discord => TruncateUrl(BlankIfEncrypted(_config.DiscordWebhookUrl)),
             AlertActionType.Email => _config.EmailToAddresses ?? "",
-            AlertActionType.HttpWebhook => _config.WebhookUrl ?? "",
+            AlertActionType.HttpWebhook => BlankIfEncrypted(_config.WebhookUrl),
             AlertActionType.SystemShutdown => _config.ShutdownType ?? "Shutdown",
             _ => ""
         };
     }
+
+    private static string BlankIfEncrypted(string? value)
+        => CredentialProtector.IsEncrypted(value) ? "" : value ?? "";
 
     private static string TruncateCommand(string command)
     {
@@ -380,7 +408,8 @@ public partial class AlertActionConfigItem : ObservableObject
             var parts = url.Split('/');
             if (parts.Length >= 2)
             {
-                return $"Webhook: ...{parts[^2][^6..]}";
+                var id = parts[^2];
+                return $"Webhook: ...{(id.Length > 6 ? id[^6..] : id)}";
             }
         }
         const int maxLength = 30;

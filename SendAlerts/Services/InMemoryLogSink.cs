@@ -53,6 +53,10 @@ public class InMemoryLogSink : ILogEventSink
         else
         {
             _pendingMessages.Enqueue(message);
+
+            // The dispatcher may have become ready, and the queue been flushed, since the check above
+            if (_dispatcherReady)
+                FlushPending();
         }
     }
 

@@ -12,6 +12,9 @@ public class WatchdogPipeServer : IDisposable
 {
     public const string PipeName = "sendalerts-watchdog-pipe";
 
+    // Only one pipe instance exists, so an idle client must not hold it
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
+
     private CancellationTokenSource? _cts;
     private Task? _listenTask;
 
@@ -40,7 +43,9 @@ public class WatchdogPipeServer : IDisposable
                 await server.WaitForConnectionAsync(ct);
 
                 using var reader = new StreamReader(server);
-                var raw = await reader.ReadToEndAsync(ct);
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(ReadTimeout);
+                var raw = await reader.ReadToEndAsync(readCts.Token);
 
                 if (string.IsNullOrWhiteSpace(raw)) continue;
 
@@ -62,14 +67,19 @@ public class WatchdogPipeServer : IDisposable
                     Log.Warning(ex, "[WatchdogPipe] JSON 解析失敗");
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 break;
+            }
+            catch (OperationCanceledException)
+            {
+                Log.Warning("[WatchdogPipe] Client did not close the pipe in time, disconnecting it");
             }
             catch (Exception ex)
             {
                 Log.Warning(ex, "[WatchdogPipe] 監聽錯誤");
-                await Task.Delay(1000, ct);
+                try { await Task.Delay(1000, ct); }
+                catch (OperationCanceledException) { break; }
             }
         }
     }

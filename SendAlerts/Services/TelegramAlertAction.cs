@@ -16,11 +16,12 @@ namespace SendAlerts.Services;
 /// </summary>
 public class TelegramAlertAction : IAlertAction
 {
-    private readonly ISettingsService? _settingsService;
     private static readonly HttpClient SharedHttpClient = new() { Timeout = TimeSpan.FromSeconds(10) };
-    private DateTime _lastExecutionTime = DateTime.MinValue;
+    private readonly HttpClient _httpClient;
+    private readonly AlertCooldown _cooldown = new();
 
     private const int DefaultCooldownSeconds = AppConstants.DefaultCooldownSeconds;
+    private const int MaxTextLength = 4096; // Telegram API limit, counted after HTML entities are parsed
     private const string TelegramApiBaseUrl = "https://api.telegram.org/bot";
 
     // TA2-1: 新增介面成員
@@ -35,35 +36,17 @@ public class TelegramAlertAction : IAlertAction
     public int CooldownSeconds { get; set; } = DefaultCooldownSeconds;
 
     /// <summary>
-    /// 建構子 - 從設定服務載入 (舊版相容)
-    /// </summary>
-    public TelegramAlertAction(ISettingsService settingsService)
-    {
-        _settingsService = settingsService;
-        LoadSettings();
-    }
-
-    /// <summary>
     /// 建構子 - 直接指定參數 (多實例支援)
     /// </summary>
-    public TelegramAlertAction(string instanceId, string botToken, string chatId, int cooldownSeconds = DefaultCooldownSeconds, bool debugMode = false)
+    public TelegramAlertAction(string instanceId, string botToken, string chatId, int cooldownSeconds = DefaultCooldownSeconds, bool debugMode = false, HttpClient? httpClient = null)
     {
+        _httpClient = httpClient ?? SharedHttpClient;
         InstanceId = instanceId;
         BotToken = botToken;
         ChatId = chatId;
         CooldownSeconds = cooldownSeconds;
         DebugMode = debugMode;
         IsEnabled = true;
-    }
-
-    private void LoadSettings()
-    {
-        if (_settingsService == null) return;
-        var settings = _settingsService.Load();
-        IsEnabled = settings.TelegramAlertEnabled;
-        BotToken = settings.TelegramBotToken;
-        ChatId = settings.TelegramChatId;
-        DebugMode = settings.AlertActionsDebugMode;
     }
 
     /// <summary>
@@ -92,10 +75,9 @@ public class TelegramAlertAction : IAlertAction
         }
 
         // 冷卻檢查
-        var elapsed = DateTime.Now - _lastExecutionTime;
-        if (elapsed.TotalSeconds < CooldownSeconds)
+        if (!_cooldown.TryEnter(CooldownSeconds, out var remaining, out var reservation))
         {
-            var msg = $"冷卻中，跳過發送 (剩餘 {CooldownSeconds - elapsed.TotalSeconds:F0} 秒)";
+            var msg = $"冷卻中，跳過發送 (剩餘 {remaining.TotalSeconds:F0} 秒)";
             Log.Debug("[TelegramAlertAction] {Message}", msg);
             return AlertActionExecuteResult.Skipped(msg);
         }
@@ -104,21 +86,21 @@ public class TelegramAlertAction : IAlertAction
         if (DebugMode)
         {
             Log.Information("[TelegramAlertAction][DEBUG MODE] 將發送訊息: {Message}", message);
-            _lastExecutionTime = DateTime.Now;
             return AlertActionExecuteResult.Ok("[DEBUG] 模擬發送成功");
         }
 
         try
         {
-            _lastExecutionTime = DateTime.Now;
-
             var formattedMessage = FormatMessage(message);
             Log.Information("[TelegramAlertAction] 發送 Telegram 訊息...");
 
-            return await SendMessageAsync(formattedMessage);
+            var result = await SendMessageAsync(formattedMessage);
+            if (!result.Success) _cooldown.Release(reservation);
+            return result;
         }
         catch (Exception ex)
         {
+            _cooldown.Release(reservation);
             Log.Error(ex, "[TelegramAlertAction] 發送 Telegram 訊息時發生例外");
             return AlertActionExecuteResult.Fail($"例外: {ex.Message}");
         }
@@ -140,7 +122,7 @@ public class TelegramAlertAction : IAlertAction
 
         try
         {
-            var response = await SharedHttpClient.PostAsync(url, content);
+            var response = await _httpClient.PostAsync(url, content);
             var responseBody = await response.Content.ReadAsStringAsync();
             var statusCode = (int)response.StatusCode;
 
@@ -188,8 +170,11 @@ public class TelegramAlertAction : IAlertAction
     private static string FormatMessage(string message)
     {
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        return $"<b>SendAlerts Alert</b>\n\n" +
-               $"{EscapeHtml(message)}\n\n" +
+        const string title = "SendAlerts Alert";
+        // Truncate before escaping so an entity is never cut; 4 = the two blank lines around the message
+        var body = TextTruncator.Truncate(message, MaxTextLength - title.Length - timestamp.Length - 4);
+        return $"<b>{title}</b>\n\n" +
+               $"{EscapeHtml(body)}\n\n" +
                $"<i>{timestamp}</i>";
     }
 

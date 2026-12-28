@@ -1,5 +1,4 @@
 using System;
-using System.ComponentModel;
 using System.Linq;
 using Avalonia.Controls;
 using SendAlerts.Services;
@@ -52,8 +51,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
+        // Avalonia reports only a real OS shutdown as OSShutdown. A user sign-out arrives as a
+        // non-programmatic ApplicationShutdown, and cancelling it would block the sign-out.
+        if (e.CloseReason is WindowCloseReason.OSShutdown or WindowCloseReason.ApplicationShutdown)
+        {
+            if (!e.IsProgrammatic)
+            {
+                ServiceLocator.IsSessionEnding = true;
+            }
+            return;
+        }
+
         // 如果是強制關閉、OS 關機、或 desktop.Shutdown()，則不攔截
         if (_forceClose || ServiceLocator.IsSessionEnding)
         {

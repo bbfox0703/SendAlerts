@@ -17,10 +17,16 @@ namespace SendAlerts.Services;
 /// </summary>
 public class DiscordWebhookAlertAction : IAlertAction
 {
-    private static readonly HttpClient SharedHttpClient = new() { Timeout = TimeSpan.FromSeconds(10) };
-    private DateTime _lastExecutionTime = DateTime.MinValue;
+    // Redirects are treated as failures: following one turns the POST into a GET that returns 200 without posting.
+    private static readonly HttpClient SharedHttpClient = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(10)
+    };
+    private readonly HttpClient _httpClient;
+    private readonly AlertCooldown _cooldown = new();
 
     private const int DefaultCooldownSeconds = AppConstants.DefaultCooldownSeconds;
+    private const int MaxContentLength = 2000; // Discord API limit
 
     public string InstanceId { get; set; } = "Discord_Default";
     public AlertActionType ActionType => AlertActionType.Discord;
@@ -29,14 +35,20 @@ public class DiscordWebhookAlertAction : IAlertAction
 
     public string WebhookUrl { get; set; } = string.Empty;
     public string? Username { get; set; }
+
+    /// <summary>
+    /// 是否允許訊息中的 @everyone / @here / 角色 / 使用者提及發出通知
+    /// </summary>
+    public bool AllowMentions { get; set; }
     public bool DebugMode { get; set; } = false;
     public int CooldownSeconds { get; set; } = DefaultCooldownSeconds;
 
     /// <summary>
     /// 建構子 - 直接指定參數 (多實例支援)
     /// </summary>
-    public DiscordWebhookAlertAction(string instanceId, string webhookUrl, string? username = null, int cooldownSeconds = DefaultCooldownSeconds, bool debugMode = false)
+    public DiscordWebhookAlertAction(string instanceId, string webhookUrl, string? username = null, int cooldownSeconds = DefaultCooldownSeconds, bool debugMode = false, HttpClient? httpClient = null)
     {
+        _httpClient = httpClient ?? SharedHttpClient;
         InstanceId = instanceId;
         WebhookUrl = webhookUrl;
         Username = username;
@@ -58,7 +70,7 @@ public class DiscordWebhookAlertAction : IAlertAction
             return AlertActionValidationResult.Invalid("Webhook URL 格式無效");
 
         if (!IsValidDiscordWebhookUri(uri))
-            return AlertActionValidationResult.Invalid("這不是有效的 Discord Webhook URL");
+            return AlertActionValidationResult.Invalid("這不是有效的 Discord Webhook URL (必須使用 https)");
 
         return AlertActionValidationResult.Valid();
     }
@@ -75,10 +87,9 @@ public class DiscordWebhookAlertAction : IAlertAction
         }
 
         // 冷卻檢查
-        var elapsed = DateTime.Now - _lastExecutionTime;
-        if (elapsed.TotalSeconds < CooldownSeconds)
+        if (!_cooldown.TryEnter(CooldownSeconds, out var remaining, out var reservation))
         {
-            var msg = $"冷卻中，跳過發送 (剩餘 {CooldownSeconds - elapsed.TotalSeconds:F0} 秒)";
+            var msg = $"冷卻中，跳過發送 (剩餘 {remaining.TotalSeconds:F0} 秒)";
             Log.Debug("[DiscordWebhookAlertAction] {Message}", msg);
             return AlertActionExecuteResult.Skipped(msg);
         }
@@ -87,21 +98,21 @@ public class DiscordWebhookAlertAction : IAlertAction
         if (DebugMode)
         {
             Log.Information("[DiscordWebhookAlertAction][DEBUG MODE] 將發送訊息: {Message}", message);
-            _lastExecutionTime = DateTime.Now;
             return AlertActionExecuteResult.Ok("[DEBUG] 模擬發送成功");
         }
 
         try
         {
-            _lastExecutionTime = DateTime.Now;
-
             var formattedMessage = FormatMessage(message);
             Log.Information("[DiscordWebhookAlertAction] 發送 Discord Webhook 訊息...");
 
-            return await SendMessageAsync(formattedMessage);
+            var result = await SendMessageAsync(formattedMessage);
+            if (!result.Success) _cooldown.Release(reservation);
+            return result;
         }
         catch (Exception ex)
         {
+            _cooldown.Release(reservation);
             Log.Error(ex, "[DiscordWebhookAlertAction] 發送 Discord Webhook 訊息時發生例外");
             return AlertActionExecuteResult.Fail($"例外: {ex.Message}");
         }
@@ -114,20 +125,25 @@ public class DiscordWebhookAlertAction : IAlertAction
             // Runtime SSRF check
             if (!Uri.TryCreate(WebhookUrl, UriKind.Absolute, out var webhookUri) || !IsValidDiscordWebhookUri(webhookUri))
             {
-                Log.Warning("[DiscordWebhookAlertAction] Blocked request to non-Discord URL: {Url}", WebhookUrl);
+                Log.Warning("[DiscordWebhookAlertAction] Blocked request: webhook URL is not a valid https Discord endpoint");
                 return AlertActionExecuteResult.Fail("Webhook URL is not a valid Discord endpoint");
             }
 
             var payload = new
             {
                 content = text,
-                username = string.IsNullOrWhiteSpace(Username) ? "SendAlerts" : Username
+                username = string.IsNullOrWhiteSpace(Username) ? "SendAlerts" : Username,
+                // External text can only ping @everyone, roles or users when the user opted in
+                allowed_mentions = new
+                {
+                    parse = AllowMentions ? new[] { "everyone", "roles", "users" } : Array.Empty<string>()
+                }
             };
 
             var json = JsonSerializer.Serialize(payload);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-            var response = await SharedHttpClient.PostAsync(WebhookUrl, content);
+            var response = await _httpClient.PostAsync(WebhookUrl, content);
             var statusCode = (int)response.StatusCode;
 
             if (response.IsSuccessStatusCode)
@@ -165,14 +181,14 @@ public class DiscordWebhookAlertAction : IAlertAction
     }
 
     /// <summary>
-    /// Validate Discord webhook URL using precise URI host matching (SSRF protection)
+    /// Validate Discord webhook URL: https only, precise URI host matching (SSRF protection)
     /// </summary>
     internal static bool IsValidDiscordWebhookUri(Uri uri)
     {
         var host = uri.Host.ToLowerInvariant();
         var isDiscordHost = host == "discord.com" || host == "discordapp.com" ||
                             host.EndsWith(".discord.com") || host.EndsWith(".discordapp.com");
-        return isDiscordHost && uri.AbsolutePath.StartsWith("/api/webhooks/");
+        return uri.Scheme == Uri.UriSchemeHttps && isDiscordHost && uri.AbsolutePath.StartsWith("/api/webhooks/");
     }
 
     private static string TruncateForLog(string value, int maxLength = 200)
@@ -187,6 +203,8 @@ public class DiscordWebhookAlertAction : IAlertAction
     private static string FormatMessage(string message)
     {
         var timestamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-        return $"**SendAlerts Alert**\n\n{message}\n\n_{timestamp}_";
+        var header = "**SendAlerts Alert**\n\n";
+        var footer = $"\n\n_{timestamp}_";
+        return header + TextTruncator.Truncate(message, MaxContentLength - header.Length - footer.Length) + footer;
     }
 }

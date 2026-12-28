@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
@@ -40,9 +42,8 @@ public class CpuNetworkWindowsProvider : IGpuProvider
     private ISensor? _cpuLoadSensor;
 
     // 網路流量追蹤
-    private long _prevBytesReceived;
-    private long _prevBytesSent;
-    private DateTime _prevTimestamp;
+    private Dictionary<string, (long Received, long Sent)> _prevNetworkBytes = new();
+    private long _prevTimestamp; // Stopwatch ticks
     private float _currentThroughputKBps;
 
     private bool _isInitialized;
@@ -120,41 +121,30 @@ public class CpuNetworkWindowsProvider : IGpuProvider
     {
         try
         {
-            var (received, sent) = GetTotalNetworkBytes();
-            _prevBytesReceived = received;
-            _prevBytesSent = sent;
-            _prevTimestamp = DateTime.Now;
+            _prevNetworkBytes = GetNetworkBytesByAdapter();
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "[CPU/Network] 網路基準初始化失敗");
         }
+        _prevTimestamp = Stopwatch.GetTimestamp();
     }
 
-    private (long received, long sent) GetTotalNetworkBytes()
+    private static Dictionary<string, (long Received, long Sent)> GetNetworkBytesByAdapter()
     {
-        long totalReceived = 0;
-        long totalSent = 0;
+        var snapshot = new Dictionary<string, (long Received, long Sent)>();
 
-        try
-        {
-            var interfaces = NetworkInterface.GetAllNetworkInterfaces()
-                .Where(ni => ni.OperationalStatus == OperationalStatus.Up &&
-                             ni.NetworkInterfaceType != NetworkInterfaceType.Loopback);
+        var interfaces = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(ni => ni.OperationalStatus == OperationalStatus.Up &&
+                         ni.NetworkInterfaceType != NetworkInterfaceType.Loopback);
 
-            foreach (var ni in interfaces)
-            {
-                var stats = ni.GetIPv4Statistics();
-                totalReceived += stats.BytesReceived;
-                totalSent += stats.BytesSent;
-            }
-        }
-        catch (Exception ex)
+        foreach (var ni in interfaces)
         {
-            Log.Debug(ex, "[CpuNetwork] 取得網路流量失敗");
+            var stats = ni.GetIPv4Statistics();
+            snapshot[ni.Id] = (stats.BytesReceived, stats.BytesSent);
         }
 
-        return (totalReceived, totalSent);
+        return snapshot;
     }
 
     public string GetGpuName() => _isInitialized ? $"{_cpuName} (CPU Mode)" : "N/A";
@@ -192,37 +182,41 @@ public class CpuNetworkWindowsProvider : IGpuProvider
     {
         try
         {
-            var now = DateTime.Now;
-            var elapsed = (now - _prevTimestamp).TotalSeconds;
+            var now = Stopwatch.GetTimestamp();
+            var elapsed = Stopwatch.GetElapsedTime(_prevTimestamp, now).TotalSeconds;
 
             if (elapsed < 0.1)
             {
                 return _currentThroughputKBps; // 避免除以零或太頻繁計算
             }
 
-            var (currentReceived, currentSent) = GetTotalNetworkBytes();
+            var currentBytes = GetNetworkBytesByAdapter();
 
-            long deltaBytes = (currentReceived - _prevBytesReceived) + (currentSent - _prevBytesSent);
-
-            // 處理計數器溢位
-            if (deltaBytes < 0)
+            // 逐介面計算差值：剛上線的介面沒有基準，其累計值不可算入本次流量；
+            // 計數器重設造成的負值以 0 計
+            long deltaBytes = 0;
+            foreach (var (id, current) in currentBytes)
             {
-                deltaBytes = 0;
+                if (_prevNetworkBytes.TryGetValue(id, out var prev))
+                {
+                    deltaBytes += Math.Max(0, current.Received - prev.Received);
+                    deltaBytes += Math.Max(0, current.Sent - prev.Sent);
+                }
             }
 
             _currentThroughputKBps = (float)(deltaBytes / 1024.0 / elapsed);
 
             // 更新基準
-            _prevBytesReceived = currentReceived;
-            _prevBytesSent = currentSent;
+            _prevNetworkBytes = currentBytes;
             _prevTimestamp = now;
 
             return _currentThroughputKBps;
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "[CPU/Network] 計算網路吞吐量時發生錯誤");
-            return 0;
+            // The baseline is unchanged, so the next sample covers this interval too
+            Log.Debug(ex, "[CPU/Network] Failed to read network counters");
+            return _currentThroughputKBps;
         }
     }
 

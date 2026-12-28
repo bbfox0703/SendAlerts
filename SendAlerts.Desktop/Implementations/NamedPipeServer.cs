@@ -3,9 +3,9 @@ using System.IO;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using SendAlerts.Services;
 using Serilog;
 
 namespace SendAlerts.Desktop.Implementations;
@@ -17,6 +17,11 @@ namespace SendAlerts.Desktop.Implementations;
 /// </summary>
 public sealed class NamedPipeServer : IDisposable
 {
+    private const int MaxMessageBytes = 64 * 1024;
+
+    // A client may keep its handle open after writing; process what arrived instead of waiting forever
+    private static readonly TimeSpan ReadIdleTimeout = TimeSpan.FromSeconds(5);
+
     private readonly string _pipeName;
     private readonly CancellationTokenSource _cts;
     private Task? _listenerTask;
@@ -143,7 +148,8 @@ public sealed class NamedPipeServer : IDisposable
                 {
                     try
                     {
-                        string message = await ReadMessageAsync(connectedPipe, cancellationToken);
+                        string message = await PipeMessageReader.ReadAsync(
+                            connectedPipe, MaxMessageBytes, ReadIdleTimeout, cancellationToken);
                         if (!string.IsNullOrWhiteSpace(message))
                         {
                             Log.Information("[NamedPipe] 收到訊息: {Message}", message);
@@ -170,6 +176,8 @@ public sealed class NamedPipeServer : IDisposable
                 // Pipe 斷開或其他 I/O 錯誤
                 Log.Warning(ex, "[NamedPipe] I/O 錯誤");
                 OnErrorOccurred(ex);
+
+                await DelayBeforeRetryAsync(200, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -177,12 +185,24 @@ public sealed class NamedPipeServer : IDisposable
                 OnErrorOccurred(ex);
 
                 // 避免錯誤時緊密循環
-                await Task.Delay(1000, cancellationToken).ConfigureAwait(false);
+                await DelayBeforeRetryAsync(1000, cancellationToken).ConfigureAwait(false);
             }
             finally
             {
                 pipeServer?.Dispose();
             }
+        }
+    }
+
+    private static async Task DelayBeforeRetryAsync(int milliseconds, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(milliseconds, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 正常取消，由監聽迴圈結束
         }
     }
 
@@ -194,64 +214,20 @@ public sealed class NamedPipeServer : IDisposable
         var pipeSecurity = new PipeSecurity();
 
         // 取得當前使用者的 SID
-        var currentUser = WindowsIdentity.GetCurrent().User;
-        if (currentUser != null)
-        {
-            // 允許當前使用者完整控制
-            pipeSecurity.AddAccessRule(new PipeAccessRule(
-                currentUser,
-                PipeAccessRights.FullControl,
-                AccessControlType.Allow));
+        using var identity = WindowsIdentity.GetCurrent();
+        var currentUser = identity.User
+            ?? throw new InvalidOperationException("The current Windows identity has no user SID.");
 
-            Log.Debug("[NamedPipe] Pipe security configured for user: {UserSid}", currentUser.Value);
-        }
-
-        // 明確拒絕 Everyone 群組的訪問（額外安全層）
-        var everyoneSid = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+        // 只允許當前使用者；未列出的帳號預設即無權限。
+        // 不可加入 Everyone 的 Deny 規則：Deny 優先，而當前使用者也屬於 Everyone。
         pipeSecurity.AddAccessRule(new PipeAccessRule(
-            everyoneSid,
+            currentUser,
             PipeAccessRights.FullControl,
-            AccessControlType.Deny));
+            AccessControlType.Allow));
+
+        Log.Debug("[NamedPipe] Pipe security configured for user: {UserSid}", currentUser.Value);
 
         return pipeSecurity;
-    }
-
-    /// <summary>
-    /// 從 Pipe 讀取完整訊息
-    /// </summary>
-    private async Task<string> ReadMessageAsync(NamedPipeServerStream pipeServer, CancellationToken cancellationToken)
-    {
-        const int bufferSize = 4096;
-        const int maxMessageSize = 64 * 1024; // 64 KB
-        var buffer = new byte[bufferSize];
-        var messageBuilder = new StringBuilder();
-
-        try
-        {
-            // Pipe is PipeDirection.In and well-behaved clients (CLI, PowerShell `Out-File`)
-            // close their write end after sending one message. ReadAsync then returns 0,
-            // exiting the loop. No content-based framing needed — relying on a `}`
-            // terminator was incorrect because CustomMessage may legitimately contain `}`.
-            int bytesRead;
-            while ((bytesRead = await pipeServer.ReadAsync(buffer, 0, buffer.Length, cancellationToken)) > 0)
-            {
-                string chunk = Encoding.UTF8.GetString(buffer, 0, bytesRead);
-                messageBuilder.Append(chunk);
-
-                // Reject messages that exceed maximum size to prevent DoS
-                if (messageBuilder.Length > maxMessageSize)
-                {
-                    Log.Warning("[NamedPipe] Message exceeds maximum size of {MaxSize} bytes, discarding", maxMessageSize);
-                    return string.Empty;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // 正常取消
-        }
-
-        return messageBuilder.ToString().Trim();
     }
 
     /// <summary>

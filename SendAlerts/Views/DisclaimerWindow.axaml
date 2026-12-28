@@ -6,7 +6,7 @@
         mc:Ignorable="d" d:DesignWidth="550" d:DesignHeight="400"
         x:Class="SendAlerts.Views.DisclaimerWindow"
         x:DataType="vm:DisclaimerViewModel"
-        Title="16pin-vmon - Disclaimer"
+        Title="SendAlerts - Disclaimer"
         Width="550" Height="420"
         CanResize="False"
         WindowStartupLocation="CenterScreen"

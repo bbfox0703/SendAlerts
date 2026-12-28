@@ -24,7 +24,7 @@ End If
 ' 組合命令列參數
 args = ""
 For i = 0 To WScript.Arguments.Count - 1
-    If InStr(WScript.Arguments(i), " ") > 0 Then
+    If Len(WScript.Arguments(i)) = 0 Or InStr(WScript.Arguments(i), " ") > 0 Or InStr(WScript.Arguments(i), vbTab) > 0 Then
         args = args & " """ & WScript.Arguments(i) & """"
     Else
         args = args & " " & WScript.Arguments(i)

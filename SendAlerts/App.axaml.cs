@@ -24,11 +24,10 @@ public partial class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            // 處理 OS 關機 / 登出時的 ShutdownRequested 事件
+            // Also raised when the last window closes, so it does not mean the OS session is ending.
+            // MainWindow.OnWindowClosing detects that case.
             desktop.ShutdownRequested += (_, e) =>
             {
-                // 設定旗標讓 MainWindow.OnWindowClosing 不再攔截
-                ServiceLocator.IsSessionEnding = true;
                 Log.Information("[App] ShutdownRequested received");
             };
 
@@ -45,7 +44,7 @@ public partial class App : Application
             else
             {
                 // T0-1: Show disclaimer window first
-                ShowDisclaimerWindow(desktop, settingsService, settings);
+                ShowDisclaimerWindow(desktop, settingsService);
             }
         }
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleViewPlatform)
@@ -61,8 +60,7 @@ public partial class App : Application
 
     private void ShowDisclaimerWindow(
         IClassicDesktopStyleApplicationLifetime desktop,
-        ISettingsService settingsService,
-        AppSettings settings)
+        ISettingsService settingsService)
     {
         var disclaimerVm = new DisclaimerViewModel();
         var disclaimerWindow = new DisclaimerWindow(disclaimerVm);
@@ -72,9 +70,7 @@ public partial class App : Application
             if (disclaimerWindow.IsAccepted)
             {
                 // T0-2: Save disclaimer acceptance
-                settings.DisclaimerAccepted = true;
-                settings.DisclaimerAcceptedAt = DateTime.Now;
-                settingsService.Save(settings);
+                SaveDisclaimerAcceptance(settingsService);
                 Log.Information("使用者已確認免責聲明");
 
                 ShowMainWindow(desktop);
@@ -87,6 +83,28 @@ public partial class App : Application
         };
 
         desktop.MainWindow = disclaimerWindow;
+    }
+
+    private static void SaveDisclaimerAcceptance(ISettingsService settingsService)
+    {
+        try
+        {
+            // Load again: the file may have been unreadable when the app started
+            var settings = settingsService.Load();
+            if (settings.IsLoadFallback)
+            {
+                Log.Warning("Disclaimer acceptance not saved because the settings file cannot be read");
+                return;
+            }
+
+            settings.DisclaimerAccepted = true;
+            settings.DisclaimerAcceptedAt = DateTime.Now;
+            settingsService.Save(settings);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to save disclaimer acceptance");
+        }
     }
 
     private void ShowMainWindow(IClassicDesktopStyleApplicationLifetime desktop)

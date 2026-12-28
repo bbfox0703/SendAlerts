@@ -87,9 +87,6 @@
   <data name="Settings_SamplingInterval_Desc" xml:space="preserve">
     <value>ハードウェアデータを読み取る頻度（表示用）</value>
   </data>
-  <data name="Settings_HttpApi" xml:space="preserve">
-    <value>HTTP API</value>
-  </data>
   <data name="Settings_HttpApi_Enable" xml:space="preserve">
     <value>HTTP API を有効にする</value>
   </data>
@@ -108,6 +105,9 @@
   <data name="Settings_HttpApi_RestartRequired" xml:space="preserve">
     <value>注意：HTTP API 設定の変更にはアプリケーションの再起動が必要です。</value>
   </data>
+  <data name="Settings_HttpApi_KeyRequired" xml:space="preserve">
+    <value>HTTP API を有効にするには API キーが必要です。「生成」をクリックして作成してください。</value>
+  </data>
   <data name="Settings_HttpApi_ExampleCommands" xml:space="preserve">
     <value>コマンド例</value>
   </data>
@@ -123,9 +123,6 @@
   <data name="Settings_Language" xml:space="preserve">
     <value>言語</value>
   </data>
-  <data name="Settings_Language_Auto" xml:space="preserve">
-    <value>自動（システムデフォルト）</value>
-  </data>
   <data name="Settings_Language_Desc" xml:space="preserve">
     <value>アプリケーションの言語。適用するには再起動が必要です。</value>
   </data>
@@ -140,9 +137,6 @@
   </data>
 
   <!-- Main Window -->
-  <data name="Main_Title" xml:space="preserve">
-    <value>SendAlerts - ハードウェアアラート中継ステーション</value>
-  </data>
   <data name="Main_AlertActions" xml:space="preserve">
     <value>アラートアクション</value>
   </data>
@@ -152,17 +146,14 @@
   <data name="Main_DisplayOnly" xml:space="preserve">
     <value>表示のみ - 外部ツール (i.e. HWiNFO) を使用して Named Pipe 経由でアラートをトリガー</value>
   </data>
-  <data name="Main_PipeConnected" xml:space="preserve">
-    <value>Pipe：接続中</value>
-  </data>
-  <data name="Main_PipeDisconnected" xml:space="preserve">
-    <value>Pipe：未接続</value>
-  </data>
   <data name="Main_RecentAlerts" xml:space="preserve">
     <value>最近のアラート</value>
   </data>
   <data name="Main_Log" xml:space="preserve">
     <value>ログ</value>
+  </data>
+  <data name="Main_AddChart" xml:space="preserve">
+    <value>+ チャート {0}</value>
   </data>
 
   <!-- Log Window -->
@@ -300,23 +291,17 @@
   <data name="Msg_SaveFailed" xml:space="preserve">
     <value>保存失敗：{0}</value>
   </data>
-  <data name="Msg_TestSuccess" xml:space="preserve">
-    <value>テスト成功</value>
+  <data name="Msg_SettingsUnreadable" xml:space="preserve">
+    <value>設定ファイルを読み取れないため、変更は保存されませんでした</value>
   </data>
-  <data name="Msg_TestFailed" xml:space="preserve">
-    <value>テスト失敗</value>
+  <data name="Msg_CopyFailed" xml:space="preserve">
+    <value>クリップボードにコピーできませんでした。もう一度お試しください。</value>
   </data>
   <data name="Msg_TestError" xml:space="preserve">
     <value>テストエラー：{0}</value>
   </data>
   <data name="Msg_Testing" xml:space="preserve">
     <value>テスト中：{0}...</value>
-  </data>
-  <data name="Msg_DeleteConfirm" xml:space="preserve">
-    <value>このアイテムを削除してもよろしいですか？</value>
-  </data>
-  <data name="Msg_RestartRequired" xml:space="preserve">
-    <value>変更を適用するにはアプリケーションを再起動してください。</value>
   </data>
   <data name="Msg_Loaded" xml:space="preserve">
     <value>{0} 件読み込みました</value>
@@ -369,12 +354,6 @@
   <data name="Msg_ActionTestMessage" xml:space="preserve">
     <value>[TEST] テストメッセージです</value>
   </data>
-  <data name="SwitchProvider_Tooltip" xml:space="preserve">
-    <value>クリックして切り替え：{0}</value>
-  </data>
-  <data name="SwitchProvider_NoOther" xml:space="preserve">
-    <value>他に利用可能なプロバイダーはありません</value>
-  </data>
   <data name="Settings_Startup" xml:space="preserve">
     <value>スタートアップ</value>
   </data>
@@ -386,6 +365,9 @@
   </data>
   <data name="Settings_Startup_NotSupported" xml:space="preserve">
     <value>このプラットフォームでは自動起動はサポートされていません。</value>
+  </data>
+  <data name="Settings_Startup_ChangeFailed" xml:space="preserve">
+    <value>他の設定は保存されましたが、自動起動の設定を変更できませんでした。システムポリシーまたはセキュリティソフトによってブロックされている可能性があります。</value>
   </data>
   <data name="Settings_Watchdog" xml:space="preserve">
     <value>ウォッチドッグ</value>
@@ -409,37 +391,7 @@
   </data>
 
   <!-- HWiNFO Chart -->
-  <data name="HWiNFO_Toggle" xml:space="preserve">
-    <value>HWiNFOチャート</value>
-  </data>
-  <data name="HWiNFO_ToggleTooltip" xml:space="preserve">
-    <value>HWiNFOセンサーチャートの表示切替</value>
-  </data>
-  <data name="HWiNFO_Apply" xml:space="preserve">
-    <value>適用</value>
-  </data>
-  <data name="HWiNFO_ApplyTooltip" xml:space="preserve">
-    <value>選択したセンサーをチャートに適用</value>
-  </data>
-  <data name="HWiNFO_FilterWatermark" xml:space="preserve">
-    <value>フィルター...</value>
-  </data>
-  <data name="HWiNFO_RefreshTooltip" xml:space="preserve">
-    <value>センサーリストを更新</value>
-  </data>
-  <data name="HWiNFO_ShmNotFound" xml:space="preserve">
-    <value>HWiNFO Shared Memory が見つかりません。HWiNFO64 が起動しており、Shared Memory サポートが有効になっていることを確認してください（設定 > Shared Memory > Enable）。</value>
-  </data>
   <!-- Chart Source -->
-  <data name="Chart_SourceOff" xml:space="preserve">
-    <value>オフ</value>
-  </data>
-  <data name="Chart_SourceTooltip" xml:space="preserve">
-    <value>チャートのデータソースを選択</value>
-  </data>
-  <data name="Chart_SensorChart" xml:space="preserve">
-    <value>センサーチャート</value>
-  </data>
   <data name="Chart_ConfigTitle" xml:space="preserve">
     <value>チャート設定</value>
   </data>

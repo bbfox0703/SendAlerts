@@ -9,6 +9,7 @@ namespace SendAlerts.Services;
 /// Encrypts/decrypts sensitive credential fields using AES-CBC + HMAC-SHA256.
 /// Key is stored in a local file alongside settings.json.
 /// Encrypted values are prefixed with "ENC:" for detection.
+/// A value that cannot be decrypted keeps its "ENC:" text, so a later save does not destroy it.
 /// </summary>
 public static class CredentialProtector
 {
@@ -20,7 +21,21 @@ public static class CredentialProtector
 
     private static byte[]? _cachedAesKey;
     private static byte[]? _cachedHmacKey;
+    private static string? _keyDirectory;
     private static readonly object _keyLock = new();
+
+    /// <summary>
+    /// Set the directory of the key file (null = default) and forget the cached keys
+    /// </summary>
+    internal static void SetKeyDirectory(string? directory)
+    {
+        lock (_keyLock)
+        {
+            _keyDirectory = directory;
+            _cachedAesKey = null;
+            _cachedHmacKey = null;
+        }
+    }
 
     /// <summary>
     /// Check if a value is already encrypted (has ENC: prefix)
@@ -89,6 +104,7 @@ public static class CredentialProtector
     /// <summary>
     /// Decrypt an encrypted value. Detects "ENC:" prefix.
     /// Returns plaintext values as-is (backward compatibility).
+    /// Returns the original "ENC:" text when decryption fails; check with IsEncrypted().
     /// </summary>
     public static string? Decrypt(string? encryptedText)
     {
@@ -97,15 +113,19 @@ public static class CredentialProtector
 
         try
         {
-            var (aesKey, hmacKey) = LoadOrCreateKeys();
+            if (LoadKeys() is not var (aesKey, hmacKey))
+            {
+                Log.Warning("[CredentialProtector] No usable key file, encrypted value kept as is");
+                return encryptedText;
+            }
 
             var data = Convert.FromBase64String(encryptedText[EncryptedPrefix.Length..]);
 
             // Minimum size: IV (16) + at least 1 block (16) + HMAC (32) = 64
             if (data.Length < IvSize + 16 + 32)
             {
-                Log.Warning("[CredentialProtector] Encrypted data too short, returning empty");
-                return string.Empty;
+                Log.Warning("[CredentialProtector] Encrypted data too short, value kept as is");
+                return encryptedText;
             }
 
             // Extract parts
@@ -132,7 +152,7 @@ public static class CredentialProtector
             if (!CryptographicOperations.FixedTimeEquals(storedHmac, computedHmac))
             {
                 Log.Warning("[CredentialProtector] HMAC verification failed - data may have been tampered with");
-                return string.Empty;
+                return encryptedText;
             }
 
             // Decrypt
@@ -149,7 +169,7 @@ public static class CredentialProtector
         catch (Exception ex)
         {
             Log.Error(ex, "[CredentialProtector] Failed to decrypt value");
-            return string.Empty;
+            return encryptedText;
         }
     }
 
@@ -193,7 +213,10 @@ public static class CredentialProtector
         }
     }
 
-    private static (byte[] aesKey, byte[] hmacKey) LoadOrCreateKeys()
+    /// <summary>
+    /// Load existing keys. Returns null when there is no valid key file; never creates one.
+    /// </summary>
+    private static (byte[] aesKey, byte[] hmacKey)? LoadKeys()
     {
         lock (_keyLock)
         {
@@ -201,44 +224,92 @@ public static class CredentialProtector
                 return (_cachedAesKey, _cachedHmacKey);
 
             var keyFilePath = GetKeyFilePath();
+            if (!File.Exists(keyFilePath)) return null;
 
-            if (File.Exists(keyFilePath))
+            var keyData = File.ReadAllBytes(keyFilePath);
+            if (keyData.Length != KeySize + HmacKeySize)
             {
-                var keyData = File.ReadAllBytes(keyFilePath);
-                if (keyData.Length == KeySize + HmacKeySize)
-                {
-                    _cachedAesKey = keyData[..KeySize];
-                    _cachedHmacKey = keyData[KeySize..];
-                    Log.Debug("[CredentialProtector] Loaded encryption keys from {Path}", keyFilePath);
-                    return (_cachedAesKey, _cachedHmacKey);
-                }
-
-                Log.Warning("[CredentialProtector] Key file has invalid size, regenerating");
+                Log.Warning("[CredentialProtector] Key file has invalid size: {Path}", keyFilePath);
+                return null;
             }
 
-            // Generate new keys
-            _cachedAesKey = new byte[KeySize];
-            _cachedHmacKey = new byte[HmacKeySize];
-            RandomNumberGenerator.Fill(_cachedAesKey);
-            RandomNumberGenerator.Fill(_cachedHmacKey);
-
-            // Save combined key file
-            var combinedKey = new byte[KeySize + HmacKeySize];
-            Buffer.BlockCopy(_cachedAesKey, 0, combinedKey, 0, KeySize);
-            Buffer.BlockCopy(_cachedHmacKey, 0, combinedKey, KeySize, HmacKeySize);
-
-            var directory = Path.GetDirectoryName(keyFilePath)!;
-            Directory.CreateDirectory(directory);
-            File.WriteAllBytes(keyFilePath, combinedKey);
-
-            Log.Information("[CredentialProtector] Generated new encryption keys at {Path}", keyFilePath);
+            _cachedAesKey = keyData[..KeySize];
+            _cachedHmacKey = keyData[KeySize..];
+            Log.Debug("[CredentialProtector] Loaded encryption keys from {Path}", keyFilePath);
             return (_cachedAesKey, _cachedHmacKey);
+        }
+    }
+
+    private static (byte[] aesKey, byte[] hmacKey) LoadOrCreateKeys()
+    {
+        lock (_keyLock)
+        {
+            var keyFilePath = GetKeyFilePath();
+
+            if (LoadKeys() is var (aesKey, hmacKey))
+            {
+                // The key file was deleted while the app is running: write the keys in use again
+                if (!File.Exists(keyFilePath))
+                    WriteKeyFile(keyFilePath, [.. aesKey, .. hmacKey], overwrite: false);
+                return (aesKey, hmacKey);
+            }
+
+            var replaceInvalid = File.Exists(keyFilePath);
+            if (replaceInvalid)
+            {
+                var invalidPath = $"{keyFilePath}.invalid-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+                File.Copy(keyFilePath, invalidPath);
+                Log.Warning("[CredentialProtector] Invalid key file copied to {Path}, regenerating", invalidPath);
+            }
+
+            var combinedKey = RandomNumberGenerator.GetBytes(KeySize + HmacKeySize);
+            try
+            {
+                WriteKeyFile(keyFilePath, combinedKey, replaceInvalid);
+            }
+            catch (IOException) when (!replaceInvalid && LoadKeys() != null)
+            {
+                // Another process (desktop app or CLI) created the key file first
+                return LoadKeys()!.Value;
+            }
+            Log.Information("[CredentialProtector] Generated new encryption keys at {Path}", keyFilePath);
+
+            // Cache only after the write: a key that exists only in memory makes unreadable data
+            _cachedAesKey = combinedKey[..KeySize];
+            _cachedHmacKey = combinedKey[KeySize..];
+            return (_cachedAesKey, _cachedHmacKey);
+        }
+    }
+
+    /// <summary>
+    /// Write the key file through a temp file, so a crash never leaves a partial key
+    /// </summary>
+    private static void WriteKeyFile(string keyFilePath, byte[] combinedKey, bool overwrite)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(keyFilePath)!);
+
+        var tmpPath = keyFilePath + ".tmp";
+        try
+        {
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(combinedKey);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tmpPath, keyFilePath, overwrite);
+        }
+        catch
+        {
+            try { File.Delete(tmpPath); } catch { /* ignore */ }
+            throw;
         }
     }
 
     private static string GetKeyFilePath()
     {
-        var appDataPath = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        return Path.Combine(appDataPath, "SendAlerts", KeyFileName);
+        var directory = _keyDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SendAlerts");
+        return Path.Combine(directory, KeyFileName);
     }
 }

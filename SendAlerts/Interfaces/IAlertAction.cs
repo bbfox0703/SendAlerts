@@ -75,11 +75,14 @@ public class AlertActionExecuteResult
     public string Message { get; init; } = string.Empty;
     public int? StatusCode { get; init; }
 
+    /// <summary>動作未實際執行 (例如冷卻中)，此時 Success 仍為 true</summary>
+    public bool WasSkipped { get; init; }
+
     public static AlertActionExecuteResult Ok(string message = "執行成功") =>
         new() { Success = true, Message = message };
 
     public static AlertActionExecuteResult Skipped(string reason) =>
-        new() { Success = true, Message = reason };
+        new() { Success = true, WasSkipped = true, Message = reason };
 
     public static AlertActionExecuteResult Fail(string message, int? statusCode = null) =>
         new() { Success = false, Message = message, StatusCode = statusCode };

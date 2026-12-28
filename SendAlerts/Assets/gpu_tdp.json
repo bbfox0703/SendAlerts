@@ -54,11 +54,11 @@
   { "Keywords": ["RTX", "2070"], "TDP": 185 },
   { "Keywords": ["RTX", "2060", "Super"], "TDP": 175 },
   { "Keywords": ["RTX", "2060"], "TDP": 160 },
-  { "Keywords": ["RTX", "1080", "Ti"], "TDP": 250 },
-  { "Keywords": ["RTX", "1080"], "TDP": 180 },
-  { "Keywords": ["RTX", "1070", "Ti"], "TDP": 180 },
-  { "Keywords": ["RTX", "1070"], "TDP": 150 },
-  { "Keywords": ["RTX", "1060"], "TDP": 120 },
-  { "Keywords": ["RTX", "1050", "Ti"], "TDP": 75 },
-  { "Keywords": ["RTX", "1050"], "TDP": 75 }
+  { "Keywords": ["GTX", "1080", "Ti"], "TDP": 250 },
+  { "Keywords": ["GTX", "1080"], "TDP": 180 },
+  { "Keywords": ["GTX", "1070", "Ti"], "TDP": 180 },
+  { "Keywords": ["GTX", "1070"], "TDP": 150 },
+  { "Keywords": ["GTX", "1060"], "TDP": 120 },
+  { "Keywords": ["GTX", "1050", "Ti"], "TDP": 75 },
+  { "Keywords": ["GTX", "1050"], "TDP": 75 }
 ]

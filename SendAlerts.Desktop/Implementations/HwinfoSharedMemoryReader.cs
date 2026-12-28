@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.IO.MemoryMappedFiles;
 using System.Linq;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Threading;
 using SendAlerts.Core.Interfaces;
 using SendAlerts.Models;
 using Serilog;
@@ -112,37 +113,29 @@ public class HwinfoSharedMemoryReader : IHwinfoProvider
 
         try
         {
+            using var shmLock = SharedMemoryLock.Acquire();
             using var mmf = MemoryMappedFile.OpenExisting(ShmName, MemoryMappedFileRights.Read);
             using var accessor = mmf.CreateViewStream(0, 0, MemoryMappedFileAccess.Read);
 
-            var headerSize = Marshal.SizeOf<HwinfoShmHeader>();
-            var headerBytes = new byte[headerSize];
-            accessor.ReadExactly(headerBytes, 0, headerSize);
-            var header = BytesToStruct<HwinfoShmHeader>(headerBytes);
+            var header = ReadStruct<HwinfoShmHeader>(accessor, 0);
 
-            if (header.Signature != ExpectedSignature)
+            if (!IsValidHeader(header, accessor.Length))
                 return groups;
 
             // Read sensors
             var sensors = new HwinfoShmSensor[header.NumSensorElements];
             for (uint i = 0; i < header.NumSensorElements; i++)
             {
-                var offset = header.OffsetOfSensorSection + i * header.SizeOfSensorElement;
-                accessor.Position = offset;
-                var sensorBytes = new byte[header.SizeOfSensorElement];
-                accessor.ReadExactly(sensorBytes, 0, (int)Math.Min(header.SizeOfSensorElement, (uint)Marshal.SizeOf<HwinfoShmSensor>()));
-                sensors[i] = BytesToStruct<HwinfoShmSensor>(sensorBytes);
+                sensors[i] = ReadStruct<HwinfoShmSensor>(
+                    accessor, header.OffsetOfSensorSection + (long)i * header.SizeOfSensorElement);
             }
 
             // Read readings
             var readings = new HwinfoShmReading[header.NumReadingElements];
             for (uint i = 0; i < header.NumReadingElements; i++)
             {
-                var offset = header.OffsetOfReadingSection + i * header.SizeOfReadingElement;
-                accessor.Position = offset;
-                var readingBytes = new byte[header.SizeOfReadingElement];
-                accessor.ReadExactly(readingBytes, 0, (int)Math.Min(header.SizeOfReadingElement, (uint)Marshal.SizeOf<HwinfoShmReading>()));
-                readings[i] = BytesToStruct<HwinfoShmReading>(readingBytes);
+                readings[i] = ReadStruct<HwinfoShmReading>(
+                    accessor, header.OffsetOfReadingSection + (long)i * header.SizeOfReadingElement);
             }
 
             // Group readings by sensor
@@ -200,26 +193,21 @@ public class HwinfoSharedMemoryReader : IHwinfoProvider
     {
         try
         {
+            using var shmLock = SharedMemoryLock.Acquire();
             using var mmf = MemoryMappedFile.OpenExisting(ShmName, MemoryMappedFileRights.Read);
             using var accessor = mmf.CreateViewStream(0, 0, MemoryMappedFileAccess.Read);
 
-            var headerSize = Marshal.SizeOf<HwinfoShmHeader>();
-            var headerBytes = new byte[headerSize];
-            accessor.ReadExactly(headerBytes, 0, headerSize);
-            var header = BytesToStruct<HwinfoShmHeader>(headerBytes);
+            var header = ReadStruct<HwinfoShmHeader>(accessor, 0);
 
-            if (header.Signature != ExpectedSignature)
+            if (!IsValidHeader(header, accessor.Length))
                 return null;
 
             // Find sensor index by name
             uint? targetSensorIndex = null;
             for (uint i = 0; i < header.NumSensorElements; i++)
             {
-                var offset = header.OffsetOfSensorSection + i * header.SizeOfSensorElement;
-                accessor.Position = offset;
-                var sensorBytes = new byte[header.SizeOfSensorElement];
-                accessor.ReadExactly(sensorBytes, 0, (int)Math.Min(header.SizeOfSensorElement, (uint)Marshal.SizeOf<HwinfoShmSensor>()));
-                var sensor = BytesToStruct<HwinfoShmSensor>(sensorBytes);
+                var sensor = ReadStruct<HwinfoShmSensor>(
+                    accessor, header.OffsetOfSensorSection + (long)i * header.SizeOfSensorElement);
 
                 var name = string.IsNullOrWhiteSpace(sensor.SensorNameUser)
                     ? sensor.SensorNameOrig
@@ -237,11 +225,8 @@ public class HwinfoSharedMemoryReader : IHwinfoProvider
             // Find reading
             for (uint i = 0; i < header.NumReadingElements; i++)
             {
-                var offset = header.OffsetOfReadingSection + i * header.SizeOfReadingElement;
-                accessor.Position = offset;
-                var readingBytes = new byte[header.SizeOfReadingElement];
-                accessor.ReadExactly(readingBytes, 0, (int)Math.Min(header.SizeOfReadingElement, (uint)Marshal.SizeOf<HwinfoShmReading>()));
-                var reading = BytesToStruct<HwinfoShmReading>(readingBytes);
+                var reading = ReadStruct<HwinfoShmReading>(
+                    accessor, header.OffsetOfReadingSection + (long)i * header.SizeOfReadingElement);
 
                 if (reading.SensorIndex == targetSensorIndex.Value &&
                     string.Equals(reading.LabelOrig?.Trim(), labelOrig, StringComparison.OrdinalIgnoreCase))
@@ -266,6 +251,29 @@ public class HwinfoSharedMemoryReader : IHwinfoProvider
         return null;
     }
 
+    /// <summary>
+    /// The header is written by another process: check that both sections use elements at least as
+    /// large as our structs (newer versions append fields) and lie inside the mapped view.
+    /// </summary>
+    private static bool IsValidHeader(in HwinfoShmHeader header, long length) =>
+        header.Signature == ExpectedSignature &&
+        header.SizeOfSensorElement >= Marshal.SizeOf<HwinfoShmSensor>() &&
+        header.SizeOfReadingElement >= Marshal.SizeOf<HwinfoShmReading>() &&
+        SectionFits(header.OffsetOfSensorSection, header.NumSensorElements, header.SizeOfSensorElement, length) &&
+        SectionFits(header.OffsetOfReadingSection, header.NumReadingElements, header.SizeOfReadingElement, length);
+
+    // ulong holds offset + count * size for any uint values, so this cannot wrap
+    private static bool SectionFits(uint offset, uint count, uint size, long length) =>
+        offset + (ulong)count * size <= (ulong)length;
+
+    private static T ReadStruct<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors)] T>(MemoryMappedViewStream stream, long position) where T : struct
+    {
+        var bytes = new byte[Marshal.SizeOf<T>()];
+        stream.Position = position;
+        stream.ReadExactly(bytes);
+        return BytesToStruct<T>(bytes);
+    }
+
     private static T BytesToStruct<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.NonPublicConstructors)] T>(byte[] bytes) where T : struct
     {
         var handle = GCHandle.Alloc(bytes, GCHandleType.Pinned);
@@ -282,5 +290,57 @@ public class HwinfoSharedMemoryReader : IHwinfoProvider
     public void Dispose()
     {
         // No persistent handles to dispose — each read opens/closes the MMF
+    }
+
+    /// <summary>
+    /// Holds HWiNFO's own mutex while reading, so the layout cannot change mid-read.
+    /// Falls back to an unlocked read when the mutex is missing, not accessible or busy.
+    /// Must be disposed on the acquiring thread.
+    /// </summary>
+    private sealed class SharedMemoryLock : IDisposable
+    {
+        private const string MutexName = "Global\\HWiNFO_SM2_MUTEX";
+        private const int WaitMilliseconds = 50;
+
+        private readonly Mutex? _mutex;
+
+        private SharedMemoryLock(Mutex? mutex) => _mutex = mutex;
+
+        public static SharedMemoryLock Acquire()
+        {
+            Mutex? mutex;
+            try
+            {
+                if (!Mutex.TryOpenExisting(MutexName, out mutex))
+                    return new SharedMemoryLock(null);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                return new SharedMemoryLock(null);
+            }
+
+            bool acquired;
+            try
+            {
+                acquired = mutex.WaitOne(WaitMilliseconds);
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+
+            if (acquired)
+                return new SharedMemoryLock(mutex);
+
+            mutex.Dispose();
+            return new SharedMemoryLock(null);
+        }
+
+        public void Dispose()
+        {
+            if (_mutex == null) return;
+            _mutex.ReleaseMutex();
+            _mutex.Dispose();
+        }
     }
 }

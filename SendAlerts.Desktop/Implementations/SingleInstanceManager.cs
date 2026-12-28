@@ -23,11 +23,6 @@ public sealed class SingleInstanceManager : IDisposable
     public static string NamedPipeName => AppConstants.PipeName;
 
     /// <summary>
-    /// 是否為第一個實例 (擁有 Mutex)
-    /// </summary>
-    public bool IsFirstInstance => _hasHandle;
-
-    /// <summary>
     /// 嘗試取得單一實例鎖定
     /// </summary>
     /// <returns>true 如果是第一個實例，false 如果已有其他實例運行</returns>
@@ -78,6 +73,12 @@ public sealed class SingleInstanceManager : IDisposable
                 }
             }
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            Log.Information(ex, "[SingleInstance] Mutex exists but access is denied; another (elevated) instance is running");
+            _hasHandle = false;
+            return false;
+        }
         catch (Exception ex)
         {
             Log.Error(ex, "[SingleInstance] 取得單一實例鎖定時發生錯誤，將以無鎖模式繼續啟動");
@@ -112,9 +113,10 @@ public sealed class SingleInstanceManager : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
 
+        // Release() does nothing once _disposed is set
         Release();
+        _disposed = true;
 
         if (_mutex != null)
         {

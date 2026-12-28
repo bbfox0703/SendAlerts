@@ -382,47 +382,54 @@ public partial class MainView : UserControl
 
     private async void OnOpenChartConfigRequested(int slotIndex)
     {
-        if (_vm is null) return;
-
-        var parentWindow = TopLevel.GetTopLevel(this) as Window;
-        if (parentWindow is null) return;
-
-        var dialogVm = new ChartConfigDialogViewModel(slotIndex, _vm);
-        var dialog = new ChartConfigDialog(dialogVm);
-        var result = await dialog.ShowDialog<bool?>(parentWindow);
-
-        if (result == true && dialogVm.Result is { } config)
+        try
         {
-            // Duplicate check for built-in
-            if (config.SourceType == ChartSlotSourceType.BuiltIn)
+            if (_vm is null) return;
+
+            var parentWindow = TopLevel.GetTopLevel(this) as Window;
+            if (parentWindow is null) return;
+
+            var dialogVm = new ChartConfigDialogViewModel(slotIndex, _vm);
+            var dialog = new ChartConfigDialog(dialogVm);
+            var result = await dialog.ShowDialog<bool?>(parentWindow);
+
+            if (result == true && dialogVm.Result is { } config)
             {
-                var usedBy = _vm.FindPresetUsedBySlot(config.BuiltInPreset, slotIndex);
-                if (usedBy >= 0)
+                // Duplicate check for built-in
+                if (config.SourceType == ChartSlotSourceType.BuiltIn)
                 {
-                    _vm.StatusText = $"Warning: {config.BuiltInPreset} already used in Chart {usedBy + 1}";
-                    return;
+                    var usedBy = _vm.FindPresetUsedBySlot(config.BuiltInPreset, slotIndex);
+                    if (usedBy >= 0)
+                    {
+                        _vm.StatusText = $"Warning: {config.BuiltInPreset} already used in Chart {usedBy + 1}";
+                        return;
+                    }
                 }
-            }
 
-            _vm.ApplySlotConfig(slotIndex, config);
+                _vm.ApplySlotConfig(slotIndex, config);
 
-            // Clear and reinitialize the chart display data
-            Array.Clear(_chartData[slotIndex]);
-            if (_charts[slotIndex] is not null)
-            {
-                HideCrosshair(_charts[slotIndex]);
-                var yMax = slotIndex switch
+                // Clear and reinitialize the chart display data
+                Array.Clear(_chartData[slotIndex]);
+                if (_charts[slotIndex] is not null)
                 {
-                    0 => _vm.Slot0YMax,
-                    1 => _vm.Slot1YMax,
-                    2 => _vm.Slot2YMax,
-                    3 => _vm.Slot3YMax,
-                    _ => 100
-                };
-                RefreshChart(_charts[slotIndex], 0, yMax);
-            }
+                    HideCrosshair(_charts[slotIndex]);
+                    var yMax = slotIndex switch
+                    {
+                        0 => _vm.Slot0YMax,
+                        1 => _vm.Slot1YMax,
+                        2 => _vm.Slot2YMax,
+                        3 => _vm.Slot3YMax,
+                        _ => 100
+                    };
+                    RefreshChart(_charts[slotIndex], 0, yMax);
+                }
 
-            UpdateRowVisibility();
+                UpdateRowVisibility();
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "[MainView] Failed to configure chart slot {Index}", slotIndex);
         }
     }
 
@@ -471,7 +478,8 @@ public partial class MainView : UserControl
                     var settings = settingsService.Load();
                     var newInterval = settings.SamplingIntervalSeconds;
 
-                    if (newInterval != oldInterval)
+                    // Defaults returned for an unreadable file are not a user change and must not be saved
+                    if (!settings.IsLoadFallback && newInterval != oldInterval)
                     {
                         var loc = LocalizationService.Instance;
                         var dialog = new ConfirmDialog(

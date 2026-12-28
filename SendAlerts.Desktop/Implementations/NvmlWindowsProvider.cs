@@ -19,28 +19,37 @@ public class NvmlWindowsProvider : IGpuProvider
     private float _powerLimit;
 
     // --- NVML P/Invoke 宣告 ---
+    // System32 only: the default search would also try the working directory and PATH
     [DllImport(NvmlDll, EntryPoint = "nvmlInit_v2")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlInit();
 
     [DllImport(NvmlDll, EntryPoint = "nvmlShutdown")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlShutdown();
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetHandleByIndex_v2")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetHandleByIndex(uint index, out IntPtr device);
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetTemperature")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetTemperature(IntPtr device, uint type, out uint temp);
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetName")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetName(IntPtr device, StringBuilder name, uint length);
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetPowerUsage")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint power);
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetPowerManagementLimit")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetPowerManagementLimit(IntPtr device, out uint limit);
 
     [DllImport(NvmlDll, EntryPoint = "nvmlDeviceGetUtilizationRates")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int nvmlDeviceGetUtilizationRates(IntPtr device, ref NvmlUtilization_t utilization);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -131,10 +140,11 @@ public class NvmlWindowsProvider : IGpuProvider
     public GpuReading GetCurrentReading()
     {
         if (!_isInitialized)
-            return new GpuReading(0, 0, 0, DateTime.Now);
+            return new GpuReading(float.NaN, float.NaN, float.NaN, DateTime.Now);
 
+        // 讀取失敗時保留 NaN，UI 以「無資料」顯示
         // 讀取 GPU 使用率
-        float gpuUtilization = 0;
+        float gpuUtilization = float.NaN;
         var utilization = new NvmlUtilization_t();
         if (nvmlDeviceGetUtilizationRates(_deviceHandle, ref utilization) == 0)
         {
@@ -142,14 +152,14 @@ public class NvmlWindowsProvider : IGpuProvider
         }
 
         // 讀取溫度
-        float temp = 0;
+        float temp = float.NaN;
         if (nvmlDeviceGetTemperature(_deviceHandle, 0, out uint tempValue) == 0)
         {
             temp = tempValue;
         }
 
         // 讀取功耗
-        float power = 0;
+        float power = float.NaN;
         if (nvmlDeviceGetPowerUsage(_deviceHandle, out uint powerMw) == 0)
         {
             power = powerMw / 1000.0f; // mW -> W

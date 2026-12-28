@@ -70,7 +70,7 @@ def send_alert_windows(group_name: str, message: str = None, timeout_ms: int = D
                 )
                 break
             except pywintypes.error as e:
-                if e.winerror == 2:  # ERROR_FILE_NOT_FOUND - pipe doesn't exist
+                if e.winerror in (2, 231):  # ERROR_FILE_NOT_FOUND / ERROR_PIPE_BUSY
                     if time.time() - start_time > timeout_sec:
                         print("[send_alert] ERROR: Connection timeout. Is SendAlerts running?")
                         return False

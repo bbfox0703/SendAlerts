@@ -30,11 +30,6 @@ public class TrayIconManager : IDisposable
         RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
 
     /// <summary>
-    /// 系統匣圖示是否可見
-    /// </summary>
-    public bool IsVisible => _trayIcon?.IsVisible ?? false;
-
-    /// <summary>
     /// 初始化系統匣圖示
     /// </summary>
     public void Initialize(Window mainWindow)
