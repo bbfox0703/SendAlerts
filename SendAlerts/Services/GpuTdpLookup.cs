@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 using Serilog;
@@ -53,9 +54,11 @@ public static class GpuTdpLookup
         var entries = JsonSerializer.Deserialize<List<TdpEntry>>(json);
         if (entries is not null)
         {
-            // Sort by keyword count descending (more specific matches first)
-            entries.Sort((a, b) => b.Keywords.Count.CompareTo(a.Keywords.Count));
-            _entries.AddRange(entries);
+            // More specific matches first. Laptop entries win ties, so "RTX 2080 Super Laptop GPU"
+            // does not get the desktop value.
+            _entries.AddRange(entries
+                .OrderByDescending(e => e.Keywords.Count)
+                .ThenByDescending(e => e.Keywords.Contains("Laptop")));
             Log.Information("[GpuTdpLookup] Loaded {Count} TDP entries", _entries.Count);
         }
     }

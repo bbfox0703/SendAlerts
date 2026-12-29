@@ -100,7 +100,7 @@ public class AlertGroup
     /// 只允許: 英文字母(a-z, A-Z)、數字(0-9)、底線(_)、連字號(-)
     /// 必須以英文字母開頭
     /// </summary>
-    private static readonly Regex ValidNamePattern = new(@"^[a-zA-Z][a-zA-Z0-9_-]*$", RegexOptions.Compiled);
+    private static readonly Regex ValidNamePattern = new(@"^[a-zA-Z][a-zA-Z0-9_-]*\z", RegexOptions.Compiled);
 
     /// <summary>
     /// 驗證群組名稱格式是否有效

@@ -17,7 +17,7 @@ namespace SendAlerts.ViewModels;
 public partial class SettingsViewModel : ViewModelBase
 {
     private readonly ISettingsService _settingsService;
-    private readonly AppSettings _settings;
+    private AppSettings _settings;
     private readonly LocalizationService _loc = LocalizationService.Instance;
 
     #region Localized Strings
@@ -243,6 +243,8 @@ Invoke-RestMethod -Uri ""http://YOUR_IP:{HttpApiPort}/api/send"" -Method Post -H
         {
             StatusMessage = _loc.GetString("Msg_SaveFailed", ex.Message);
             Log.Error(ex, "[SettingsViewModel] Failed to save settings");
+            // Drop the unsaved values, so Cancel shows what is stored and a retry detects changes correctly
+            _settings = _settingsService.Load();
             return;
         }
         HasChanges = false;

@@ -193,7 +193,12 @@ public class AlertHistoryItem
     public string TimeString => Timestamp.ToString("HH:mm:ss");
 
     /// <summary>顯示文字</summary>
-    public string DisplayText => $"[{TimeString}] {GroupName}: {(Message.Length > 30 ? Message[..30] + "..." : Message)}";
+    public string DisplayText => $"[{TimeString}] {GroupName}: {ShortMessage}";
+
+    // Never cut a surrogate pair (e.g. an emoji) in half
+    private string ShortMessage => Message.Length > 30
+        ? Message[..(char.IsHighSurrogate(Message[29]) ? 29 : 30)] + "..."
+        : Message;
 
     public AlertHistoryItem(string groupName, string message, bool success)
     {

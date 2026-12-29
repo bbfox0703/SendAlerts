@@ -88,6 +88,7 @@ public class AlertGroupTests
     [InlineData("-invalid", false)]
     [InlineData("has space", false)]
     [InlineData("特殊字元", false)]
+    [InlineData("Default\n", false)]
     public void IsValidName_VariousInputs(string? name, bool expected)
     {
         Assert.Equal(expected, AlertGroup.IsValidName(name));
