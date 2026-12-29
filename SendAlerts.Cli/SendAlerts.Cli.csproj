@@ -12,6 +12,8 @@
     <SelfContained>true</SelfContained>
     <PublishTrimmed>true</PublishTrimmed>
     <TrimMode>partial</TrimMode>
+    <!-- PublishTrimmed turns reflection-based JSON off; `list` reads settings.json through JsonSettingsService -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <!-- Same rationale as SendAlerts.Watchdog: with TrimMode=partial neither this app's own
          assembly nor third-party assemblies are trimmed, so these trim analysis warnings from

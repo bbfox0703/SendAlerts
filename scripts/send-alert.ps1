@@ -26,7 +26,8 @@
 
 .EXAMPLE
     # From HWiNFO64 Action:
-    powershell.exe -ExecutionPolicy Bypass -File "C:\scripts\send-alert.ps1" -GroupName "Critical" -Message "GPU: <#GPU Core Temp#>°C"
+    # (%s = sensor name, %v = sensor value; do not write a block-comment end marker in this help text)
+    powershell.exe -ExecutionPolicy Bypass -File "C:\scripts\send-alert.ps1" -GroupName "Critical" -Message "%s: %v"
 
 .NOTES
     Author: SendAlerts
