@@ -89,7 +89,9 @@ SendAlerts.Desktop/bin/Debug/net10.0/win-x64/
 ### 基本設定
 
 1. 啟動 `SendAlerts.Desktop.exe`
-2. 點擊 **Alert Actions** 設定通知管道 (Discord Webhook, Telegram bot 等)。一般來說設定 Discord Webhook 是最簡單的方式。開一個伺服器頻道，建立 Webhook 後貼上 URL 即可。請注意 Action 名稱不可重複、每個 Action 有 Cooldown 時間，意思是如果同一個 Action 頻繁的收到訊息發送請求，SendAlerts 也不會受理。
+2. 點擊 **Alert Actions** 設定通知管道 (Discord Webhook, Telegram bot 等)。一般來說設定 Discord Webhook 是最簡單的方式。開一個伺服器頻道，建立 Webhook 後貼上 URL 即可。請注意 Action 名稱不可重複、每個 Action 有 Cooldown 時間，意思是如果同一個 Action 頻繁的收到訊息發送請求，SendAlerts 也不會受理（Discord / Telegram 發送失敗的不算，可立即重試；命令列只要已啟動，即使執行失敗仍會進入冷卻）。
+   - Discord：Webhook URL 必須是 `https`。訊息中的 `@everyone`、`@here`、角色提及**預設不會發出通知**，需要時請在該 Action 勾選 *Allow @everyone / @here / role mentions to notify*。
+   - 命令列：指令中可使用 `{message}` 與 `{timestamp}`。為避免外部訊息夾帶指令，`&`、`|`、`<`、`>`、引號等字元會從訊息中移除，`%` 會改為全形 `％`。
 <div style="display: flex; flex-wrap: wrap; gap: 10px;">
   <img src="./docs/ScreenShots/Actions.png" style="width: 75%; height: auto;">
 </div>
@@ -99,14 +101,15 @@ SendAlerts.Desktop/bin/Debug/net10.0/win-x64/
   <img src="./docs/ScreenShots/Groups.png" style="width: 75%; height: auto;">
 </div>
 
-4. 關閉視窗後程式會縮小至系統匣背景執行
+4. 主畫面圖表可用各圖左上角的按鈕更換來源或關閉；關閉的圖表會在上方工具列出現 **+ Chart N** 按鈕，點選即可重新開啟
+5. 關閉視窗後程式會縮小至系統匣背景執行
 
 ### Watchdog 監控程式
 
-`SendAlerts.Watchdog.exe` 是獨立的監控程式，用於偵測主程式 (`SendAlerts.Desktop`) 是否在運行：
+`SendAlerts.Watchdog.exe` 是獨立的監控程式，用於偵測主程式 (`SendAlerts.Desktop`) 是否在運行。預設關閉，請在 **Settings** 勾選 *Enable Watchdog* 並重新啟動程式，之後主程式啟動時會一併啟動 Watchdog：
 
-- 每 10 秒檢查主程式狀態，若主程式異常退出會自動重啟
-- 主程式正常關閉時會通知 Watchdog 一併退出
+- 每 10 秒檢查主程式狀態，若主程式異常退出會自動重啟；若主程式一直無法穩定執行，重試間隔會逐步拉長（10 秒 → 30 秒 → 60 秒 → 5 分鐘）
+- 主程式正常關閉時會通知 Watchdog 一併退出（預設開啟，可在 Settings 關閉；關閉後 Watchdog 會繼續執行，並重新啟動主程式）
 - OS 關機/登出時 Watchdog 會安全停止，不會在關機過程中嘗試重啟主程式
 - 透過系統匣圖示運行，右鍵可手動退出
 
@@ -119,7 +122,11 @@ SendAlerts-cli send -g Critical -m "GPU 溫度過高！"
 
 #### 方式二：Named Pipe (PowerShell)
 ```powershell
-'{"GroupName":"Critical","CustomMessage":"警報訊息"}' | Out-File -FilePath \\.\pipe\sendalerts-pipe -Encoding utf8
+$pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'sendalerts-pipe', 'Out')
+$pipe.Connect(3000)
+$writer = New-Object System.IO.StreamWriter($pipe)
+$writer.Write('{"GroupName":"Critical","CustomMessage":"警報訊息"}')
+$writer.Dispose(); $pipe.Dispose()
 ```
 
 #### 方式三：HTTP API
@@ -129,6 +136,10 @@ curl -X POST http://localhost:58080/api/send \
   -H "Content-Type: application/json" \
   -d '{"groupName":"Critical","message":"警報訊息"}'
 ```
+
+HTTP API 預設關閉：請在 **Settings** 勾選 *Enable HTTP API*，按 **Generate** 產生 API Key，儲存後重新啟動程式。若拒絕管理員權限要求，則只會監聽 localhost，遠端機器無法連線。
+
+API Key 只接受 `X-API-Key` Header，`/api/send` 只接受 `POST`。每個 IP 每分鐘最多 30 次請求。回應格式見 [`docs/Spec.md`](docs/Spec.md)。
 
 ### HWiNFO64 整合
 
@@ -167,10 +178,23 @@ curl -X POST http://localhost:58080/api/send \
 | 檔案 | 路徑 |
 |------|------|
 | 設定檔 | %AppData%\SendAlerts\settings.json |
-| Log | %AppData%\SendAlerts\logs\SendAlerts-YYYY-MM-DD.log |
-| 硬體 DB | %AppData%\SendAlerts\gpu_mapping.json |
+| Log | %AppData%\SendAlerts\logs\SendAlerts-YYYYMMDD.log |
+| 前一版設定檔 | %AppData%\SendAlerts\settings.json.bak |
+| 無法讀取的設定檔副本 | %AppData%\SendAlerts\settings.json.corrupt-* |
+| 憑證加密金鑰 | %AppData%\SendAlerts\.credentials.key |
 
 展開後通常是 C:\Users\<使用者>\AppData\Roaming\SendAlerts\。
+
+- `settings.json` 損毀時會自動改用 `.bak`，並保留一份 `.corrupt-*` 副本。**要重設為預設值，請同時刪除 `settings.json` 與 `settings.json.bak`。**
+- API Key、Bot Token、Webhook URL 以 `.credentials.key` 加密儲存。搬移設定到另一台電腦時請一併複製此檔，否則需重新輸入 Bot Token 與 Webhook URL，並重新產生 API Key（呼叫端也要改用新的 Key）。
+
+## 測試
+
+```bash
+dotnet test
+```
+
+測試只涵蓋平台中立的 Core 專案（`SendAlerts/`），不需要 NVIDIA 顯卡，也不會連線到外部服務。
 
 ## 開發文件
 

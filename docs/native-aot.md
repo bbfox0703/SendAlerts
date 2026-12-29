@@ -7,13 +7,13 @@ is never invoked — the items here are the gap list for *if* AOT is ever pursue
 Doing any of them before the hard blockers are cleared is wasted effort.
 
 **Hard blockers (architectural — must clear first, in order):**
-1. **ScottPlot.Avalonia** (5.1.59, on Avalonia 12.1.0) is reflection-heavy and its
+1. **ScottPlot.Avalonia** (5.1.59, on Avalonia 12.2.2) is reflection-heavy and its
    AOT compatibility is unverified.
 2. **Reflection-based JSON is enabled on purpose**
-   (`JsonSerializerIsReflectionEnabledByDefault=true` in `SendAlerts.Desktop`
-   and `SendAlerts.Watchdog`). Most `JsonSerializer.Serialize/Deserialize<T>`
+   (`JsonSerializerIsReflectionEnabledByDefault=true` in `SendAlerts.Desktop`,
+   `SendAlerts.Watchdog` and `SendAlerts.Cli`). Most `JsonSerializer.Serialize/Deserialize<T>`
    calls use the generic reflection overload, not a `JsonSerializerContext`
-   (`JsonSettingsService`, `HardwareDbManager`, `PipeMessage`, `HttpApiServer`,
+   (`JsonSettingsService`, `PipeMessage`, `HttpApiServer`,
    `GpuTdpLookup`, `Discord/Telegram` actions). Only `SendAlerts.Cli` uses a
    source-gen context (`CliJsonContext`). AOT needs source-gen everywhere.
 3. **`LibreHardwareMonitorLib` + `DiskInfoToolkit`** are reflection/WMI/P-Invoke
@@ -25,7 +25,9 @@ Doing any of them before the hard blockers are cleared is wasted effort.
 - Cross-assembly reflection call into `SendAlerts.Desktop.Program.InitializeTrayIconWithWindow`
   from `MainWindow.axaml.cs` (`GetType`/`GetMethod`/`Invoke`) — trimmer drops the target.
 - `Assembly.GetExecutingAssembly()` (×4: Watchdog `Program.cs`, `DiagnosticsReport`,
-  `GpuTdpLookup`, `MainViewModel`) → must be `GetEntryAssembly()` under single-file/AOT.
+  `GpuTdpLookup`, `MainViewModel`) → works in today's single-file builds; for AOT prefer
+  `typeof(X).Assembly`. Do not use `GetEntryAssembly()` in Core: `gpu_tdp.json` is embedded in
+  the Core assembly, not in the entry assembly.
 - `[DllImport]` (NvAPI/NVML/CpuNetwork providers) → `[LibraryImport]` source-gen marshalling.
 - `BuildAvaloniaApp()` already uses explicit `.UseWin32().UseSkia().UseHarfBuzz()`, but
   lists `Win32CompositionMode.WinUIComposition` first — AOT needs `RedirectionSurface`-only

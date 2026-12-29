@@ -38,7 +38,7 @@ Phase C/D (收尾) ────────────────────�
 
 #### A1: Single Instance 與 Named Pipe (基礎通訊)
 - [x] **TA1-1**: `SingleInstanceManager` - 使用 Mutex 確保單一實例運行
-- [ ] **TA1-2**: 第二實例啟動時，透過 Named Pipe 傳送參數給主實例後退出
+- [x] **TA1-2**: 第二實例啟動時，透過 Named Pipe 通知主實例還原視窗後退出 *(`__restore` 指令；只還原視窗，不轉送其他參數)*
 - [x] **TA1-3**: `NamedPipeServer` - 持續監聯 `\\.\pipe\sendalerts-pipe`
 - [x] **TA1-4**: `PipeMessage` 資料模型 - JSON Schema: `{ GroupName, CustomMessage }`
 - [x] **TA1-5**: Pipe 訊息驗證與錯誤處理 (invalid JSON, unknown group)
@@ -58,7 +58,7 @@ Phase C/D (收尾) ────────────────────�
 - [x] **TA3-1**: `AlertGroup` 資料模型 - `{ Name, MessageTemplate, ActionIds[] }`
 - [x] **TA3-2**: `AlertService` - 管理群組 CRUD 與執行邏輯
 - [x] **TA3-3**: 訊息範本變數替換: `{message}`, `{timestamp}`, `{group_name}` *(已在 TA3-1 完成)*
-- [x] **TA3-4**: CustomMessage 覆蓋邏輯 - Pipe 訊息優先於群組範本 *(已在 TA3-1 完成)*
+- [x] **TA3-4**: CustomMessage 處理邏輯 - Pipe 訊息會代入群組範本的 `{message}`，不會取代整個範本；未提供時以空字串代入 *(已在 TA3-1 完成)*
 
 #### A4: 設定系統重構
 - [x] **TA4-1**: 擴展 `AppSettings` - 新增 `List<AlertActionConfig>` 和 `List<AlertGroup>`
@@ -135,10 +135,10 @@ Phase C/D (收尾) ────────────────────�
 - [x] **T1-4**: CpuNetworkWindowsProvider - CPU/Network fallback when no NVIDIA GPU
 
 ### Phase 2: Hardware Database (硬體資料庫)
-- [x] **T2-1**: Create `HardwareDbManager` class
-- [x] **T2-2**: Create initial `gpu_mapping.json` schema and sample data
-- [x] **T2-3**: Integrate three-tier Field ID detection into `NvmlWindowsProvider`
-- [x] **T2-4**: Add PCI Subsystem ID reading via NVML
+- [x] **T2-1**: Create `HardwareDbManager` class *(2026-12-28 移除，已無程式使用)*
+- [x] **T2-2**: Create initial `gpu_mapping.json` schema and sample data *(同上，已移除)*
+- [x] **T2-3**: Integrate three-tier Field ID detection into `NvmlWindowsProvider` *(已移除，目前程式不再掃描 Field)*
+- [x] **T2-4**: Add PCI Subsystem ID reading via NVML *(已移除)*
 
 ### Phase 3: Settings System (設定系統)
 - [x] **T3-1**: Create `ISettingsService` interface
@@ -206,3 +206,8 @@ Phase C/D (收尾) ────────────────────�
 | TD2-1~3 | 系統整合 | 2026-01-28 | StartupManager 登錄檔, TrayIconManager 系統匣, 右鍵選單 |
 | - | HTTP API 伺服器 | 2026-01-28 | HttpApiServer, POST /api/send, API Key 認證, Settings UI |
 | - | 多語系 (i18n) | 2026-01-28 | LocalizationService, ResX (en/zh-TW/ja), 全介面本地化 |
+| TA1-2 | 第二實例還原主視窗 | 2026-12-28 | 功能早已存在 (`__restore`)，補上狀態；修正 UI 尚未就緒時的處理 |
+| - | 全面 code review 與修正 | 2026-12-28 | Named Pipe ACL、HTTP API、設定檔遺失防護、冷卻機制、命令列過濾、硬體唯讀規則等 |
+| - | NuGet 套件升級 | 2026-12-28 | Avalonia 12.2.2、xUnit 4、Serilog 4.4；保留版本的原因見 Directory.Packages.props |
+| - | 單元測試補齊 | 2026-12-28 | 設定、憑證、HTTP API、Actions、Pipe、ViewModels；共用工具在 TestSupport.cs |
+| TD1-2 | `SendAlerts-cli list` 修正 | 2026-12-28 | trimming 停用了 reflection JSON，導致永遠顯示沒有群組 |
